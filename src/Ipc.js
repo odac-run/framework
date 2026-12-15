@@ -25,6 +25,7 @@ const INCR_WITH_TTL =
 // take(): KEYS = counter, its window id; ARGV = limit, ttl (s), id for a new window.
 // A full window is left unchanged. A missing or non-positive count opens a new window under the
 // given id; a count found without an id (written by incrBy) is adopted under it with its expiry.
+// PTTL reads 0 in the last millisecond of a window; SET refuses PX 0, so the id gets 1 ms.
 const TAKE =
   "local n = tonumber(redis.call('GET', KEYS[1]) or '0') or 0 " +
   "if n >= tonumber(ARGV[1]) then return {0, n, redis.call('GET', KEYS[2]) or ''} end " +
@@ -33,7 +34,7 @@ const TAKE =
   'return {1, 1, ARGV[3]} end ' +
   "n = redis.call('INCR', KEYS[1]) " +
   "local ms = redis.call('PTTL', KEYS[1]) " +
-  "if ms < 0 then redis.call('EXPIRE', KEYS[1], ARGV[2]) ms = tonumber(ARGV[2]) * 1000 end " +
+  "if ms < 0 then redis.call('EXPIRE', KEYS[1], ARGV[2]) ms = tonumber(ARGV[2]) * 1000 elseif ms == 0 then ms = 1 end " +
   "local w = redis.call('GET', KEYS[2]) " +
   "if not w then w = ARGV[3] redis.call('SET', KEYS[2], w, 'PX', ms) end " +
   'return {1, n, w}'
@@ -208,14 +209,14 @@ class Ipc extends EventEmitter {
    *
    * @param {string} key
    * @param {number} limit - Hits a window holds (positive integer)
-   * @param {number} ttl - Window length in seconds (positive)
+   * @param {number} ttl - Window length in seconds (positive, finite)
    * @returns {Promise<{taken: boolean, count: number, window: string|null}>} taken is false when
    *   the window was full; count is the window's count after the call; window identifies it for
    *   giveBack() (null only when a full window carries no id).
    */
   async take(key, limit, ttl) {
     if (!Number.isInteger(limit) || limit < 1) throw new TypeError('Ipc.take(): limit must be a positive integer')
-    if (!(ttl > 0)) throw new TypeError('Ipc.take(): ttl must be a positive number of seconds')
+    if (!Number.isFinite(ttl) || ttl <= 0) throw new TypeError('Ipc.take(): ttl must be a positive number of seconds')
     const window = require('node:crypto').randomUUID()
     if (this.config.driver === 'redis') {
       const [taken, count, id] = await this.redis.eval(TAKE, {

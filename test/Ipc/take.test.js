@@ -75,6 +75,9 @@ describe('Ipc - take()', () => {
     await expect(Ipc.take('limit:f', 0, 60)).rejects.toThrow(TypeError)
     await expect(Ipc.take('limit:f', 1.5, 60)).rejects.toThrow(TypeError)
     await expect(Ipc.take('limit:f', 3, 0)).rejects.toThrow(TypeError)
+    await expect(Ipc.take('limit:f', 3, Infinity)).rejects.toThrow(TypeError)
+    await expect(Ipc.take('limit:f', 3, NaN)).rejects.toThrow(TypeError)
+    await expect(Ipc.take('limit:f', 3, '60')).rejects.toThrow(TypeError)
     expect(await Ipc.get('limit:f')).toBeNull()
   })
 })
@@ -138,6 +141,13 @@ describe('Ipc redis - take() / giveBack()', () => {
     expect(args.slice(0, 2)).toEqual(['5', '61'])
     expect(args[2]).toMatch(/^[0-9a-f-]{36}$/)
     expect(script).toContain("redis.call('INCR', KEYS[1])")
+  })
+
+  it('gives the window id at least 1 ms when the counter is in its last millisecond', async () => {
+    mockClient.eval.mockResolvedValueOnce([1, 2, 'w1'])
+    await Ipc.take('rate', 5, 60)
+    // PTTL reads 0 then, and SET ... PX 0 is an error.
+    expect(mockClient.eval.mock.calls[0][0]).toContain('elseif ms == 0 then ms = 1 end')
   })
 
   it('maps a refused take and a window without an id', async () => {

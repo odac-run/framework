@@ -55,7 +55,7 @@ const views = await Odac.Ipc.get('page:views')  // → 4
 const hit = await Odac.Ipc.take(`export:${Odac.Request.ip}`, 10, 3600) // → {taken, count, window}
 if (!hit.taken) return Odac.Request.abort(429)
 await Odac.Ipc.giveBack(`export:${Odac.Request.ip}`, hit.window)      // → true | false
-// Redis: atomic scripts; the window id lives in `<key>:w` with the same expiry.
+// ttl: positive, finite seconds (else TypeError). Redis: atomic scripts; the window id lives in `<key>:w` with the same expiry.
 ```
 
 ### 3. Hash Maps

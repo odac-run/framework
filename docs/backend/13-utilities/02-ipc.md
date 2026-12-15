@@ -140,7 +140,7 @@ try {
 ```
 
 - `take(key, limit, ttl)` adds one hit unless the window already holds `limit`; a full window is refused **without being changed**, so refused requests never add to it. It resolves to `{taken, count, window}`.
-- The window opens with its first hit and lasts `ttl` seconds; later hits never extend it. `get(key)` reads the count without taking a hit.
+- The window opens with its first hit and lasts `ttl` seconds (a positive, finite number; anything else throws a `TypeError`); later hits never extend it. `get(key)` reads the count without taking a hit.
 - `giveBack(key, window)` returns one hit only if `window` is still the key's current window, and resolves to `true` when it did. A hit returned after its window ended is ignored instead of cancelling a hit counted in the next window. A window whose count reaches `0` is closed.
 - On Redis both are single atomic scripts; the window id is kept in a companion key, `<key>:w`, with the same expiry.
 
