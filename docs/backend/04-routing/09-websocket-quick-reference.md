@@ -164,6 +164,8 @@ Odac.Route.ws('/room/{id}', Odac => {
 })
 ```
 
+Parameters follow the HTTP route rules: a segment may start with literal text (`/@{org}/live` matches `/@acme/live`), and among parametric routes the most specific one wins whatever the declaration order (`/@{org}/live` before `/{project}/live`).
+
 ### Shared Connection (Client)
 ```javascript
 const ws = Odac.ws('/chat', {shared: true})

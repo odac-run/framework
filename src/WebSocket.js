@@ -1,4 +1,5 @@
 const nodeCrypto = require('crypto')
+const RoutePattern = require('./Route/Pattern.js')
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 // Ipc channel and per-process identity used to bridge WebSocket fan-out
@@ -60,16 +61,6 @@ const toPayload = data => {
   if (ArrayBuffer.isView(data)) return Buffer.from(data.buffer, data.byteOffset, data.byteLength)
   if (data instanceof ArrayBuffer) return Buffer.from(data)
   return Buffer.from(data)
-}
-
-// Route parameters are matched on the raw path and decoded once, like HTTP routes.
-function decodeParam(segment) {
-  if (!segment.includes('%')) return segment
-  try {
-    return decodeURIComponent(segment)
-  } catch {
-    return segment
-  }
 }
 
 class WebSocketClient {
@@ -617,6 +608,8 @@ class WebSocketServer {
   #clients = new Map()
   #rooms = new Map()
   #routes = new Map()
+  // Parametric routes by site, then segment count, most specific first; null until next needed.
+  #paramIndex = null
   #bridgeReady = false
   #heartbeatTimer = null
 
@@ -630,6 +623,7 @@ class WebSocketServer {
    */
   route(path, handler, options = {}, site = null) {
     this.#routes.set(site === null ? path : `${site}\u0000${path}`, {handler, options, path, site})
+    this.#paramIndex = null
   }
 
   /**
@@ -645,6 +639,7 @@ class WebSocketServer {
       removed.push([key, config])
       this.#routes.delete(key)
     }
+    if (removed.length > 0) this.#paramIndex = null
     return removed
   }
 
@@ -655,36 +650,44 @@ class WebSocketServer {
    */
   restoreRoutes(entries) {
     for (const [key, config] of entries) if (!this.#routes.has(key)) this.#routes.set(key, config)
+    this.#paramIndex = null
   }
 
   getRoute(path, site = null) {
     return (site !== null && this.#match(path, site)) || this.#match(path, null)
   }
 
+  // Same rules as HTTP routes (Route/Pattern.js): a literal prefix before a parameter is matched
+  // as text, and among parametric routes the most specific wins whatever the declaration order.
   #match(path, site) {
     const exact = this.#routes.get(site === null ? path : `${site}\u0000${path}`)
     if (exact) return exact
 
-    for (const config of this.#routes.values()) {
-      if (config.site !== site) continue
-      const pattern = config.path
-      if (!pattern.includes('{')) continue
-      const regex = new RegExp('^' + pattern.replace(/\{[^}]+\}/g, '([^/]+)') + '$')
-      const match = path.match(regex)
-      if (match) {
-        const params = {}
-        const paramNames = pattern.match(/\{([^}]+)\}/g) || []
-        paramNames.forEach((name, i) => {
-          params[name.slice(1, -1)] = decodeParam(match[i + 1])
-        })
-        return {
-          handler: config.handler,
-          options: config.options,
-          params
-        }
-      }
+    const urlSegments = path.split('/')
+    const candidates = this.#parametric().get(site)?.get(urlSegments.length)
+    if (!candidates) return null
+    for (const candidate of candidates) {
+      const params = RoutePattern.match(candidate, urlSegments)
+      if (params) return {handler: candidate.config.handler, options: candidate.config.options, params}
     }
     return null
+  }
+
+  #parametric() {
+    if (this.#paramIndex) return this.#paramIndex
+    const index = new Map()
+    for (const config of this.#routes.values()) {
+      if (!config.path.includes('{')) continue
+      const compiled = RoutePattern.compile(config.path)
+      let bySite = index.get(config.site)
+      if (!bySite) index.set(config.site, (bySite = new Map()))
+      let bucket = bySite.get(compiled.count)
+      if (!bucket) bySite.set(compiled.count, (bucket = []))
+      bucket.push({config, ...compiled})
+    }
+    for (const bySite of index.values()) for (const bucket of bySite.values()) bucket.sort(RoutePattern.bySpecificity)
+    this.#paramIndex = index
+    return index
   }
 
   handleUpgrade(req, socket, head, Odac) {

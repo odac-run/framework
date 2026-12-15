@@ -32,6 +32,8 @@ Odac.Route.get('/api/users/{id}', 'api/users.get', { token: false });
 
 Parameter values are percent-decoded before the controller sees them: `/api/users/John%20Doe` gives `Odac.request('id') === 'John Doe'`. An encoded slash (`%2F`) stays inside one parameter and decodes to `/`, so validate a parameter before using it in a file path.
 
+A segment may carry literal text before its parameter: `/@{org}/settings` matches `/@acme/settings` with `org = 'acme'`, never `/acme/settings` or `/@/settings`. Among parametric routes with the same number of segments, the most specific wins whatever the declaration order: at the first segment where two routes differ, a static segment beats a prefixed parameter, which beats a bare one. WebSocket routes follow the same rules.
+
 #### `post(path, controller, options)`
 Defines a route that responds to `POST` requests, typically used for form submissions. The `{ token: false }` option works here as well, but should be used with caution as POST routes are primary targets for CSRF attacks.
 

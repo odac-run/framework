@@ -12,36 +12,13 @@ const Lang = require('./Lang.js')
 const Image = require('./View/Image.js')
 const Lazy = require('./View/Lazy.js')
 const MiddlewareChain = require('./Route/Middleware.js')
+const RoutePattern = require('./Route/Pattern.js')
 const RateLimit = require('./Route/RateLimit.js')
 const {isBeingWritten} = require('./Route/SourceFile.js')
 const {WebSocketServer} = require('./WebSocket.js')
 
 let routes2 = {}
 const StaticFile = require('./Route/StaticFile.js')
-
-/**
- * Percent-decodes one URL segment for a route parameter (`/user/John%20Doe` → `John Doe`).
- * Why: matching runs on the raw path so an encoded `/` (`%2F`) never splits a segment; the
- * value handed to the controller is decoded once. Malformed escapes are kept as sent.
- */
-function decodeParam(segment) {
-  if (!segment.includes('%')) return segment
-  try {
-    return decodeURIComponent(segment)
-  } catch {
-    return segment
-  }
-}
-
-// Orders parametric routes of one segment count most specific first: at the first segment where
-// two routes differ, a static segment (2) beats a prefixed parameter (1), which beats a bare one
-// (0). Array#sort is stable, so equally specific routes keep their declaration order.
-function bySpecificity(a, b) {
-  for (let i = 0; i < a.rank.length; i++) {
-    if (a.rank[i] !== b.rank[i]) return b.rank[i] - a.rank[i]
-  }
-  return 0
-}
 
 // HTTP status set by abort()/redirect() on a WebSocket request → close frame.
 const WS_REJECT = {401: [4001, 'Unauthorized'], 403: [4003, 'Forbidden']}
@@ -446,19 +423,10 @@ class Route {
     const candidates = methodIndex.get(urlSegments.length)
     if (!candidates) return false
 
-    candidateLoop: for (const {paramMap, staticChecks, routeObj} of candidates) {
-      for (const {index, value} of staticChecks) {
-        if (urlSegments[index] !== value) continue candidateLoop
-      }
-      for (const {index, prefix} of paramMap) {
-        if (prefix && (urlSegments[index].length <= prefix.length || !urlSegments[index].startsWith(prefix))) continue candidateLoop
-      }
-
-      const params = {}
-      for (const {index, name, prefix} of paramMap) {
-        params[name] = decodeParam(prefix ? urlSegments[index].slice(prefix.length) : urlSegments[index])
-      }
-
+    for (const candidate of candidates) {
+      const params = RoutePattern.match(candidate, urlSegments)
+      if (!params) continue
+      const {routeObj} = candidate
       return {
         action: routeObj.action,
         cache: routeObj.cache,
@@ -481,6 +449,7 @@ class Route {
    * the rest. Each bucket is ordered most specific first (static, then prefixed, then bare,
    * compared segment by segment from the left), so `/@{org}/settings` wins over
    * `/{project}/settings` whatever order the routes were declared in. Ties keep declaration order.
+   * The rules live in Route/Pattern.js, shared with WebSocket routes.
    */
   #buildParamIndex() {
     const index = {}
@@ -493,31 +462,15 @@ class Route {
           const routeObj = this.routes[route][method][key]
           if (!routeObj) continue
 
-          const segments = key.split('/')
-          const paramMap = []
-          const staticChecks = []
-          const rank = []
-          for (let i = 0; i < segments.length; i++) {
-            const open = segments[i].indexOf('{')
-            if (open !== -1 && segments[i].endsWith('}') && segments[i].indexOf('}') === segments[i].length - 1) {
-              const prefix = segments[i].slice(0, open)
-              paramMap.push({index: i, name: segments[i].slice(open + 1, -1), prefix})
-              rank.push(prefix ? 1 : 0)
-            } else {
-              staticChecks.push({index: i, value: segments[i]})
-              rank.push(2)
-            }
-          }
-
-          const count = segments.length
-          let bucket = methodMap.get(count)
+          const compiled = RoutePattern.compile(key)
+          let bucket = methodMap.get(compiled.count)
           if (!bucket) {
             bucket = []
-            methodMap.set(count, bucket)
+            methodMap.set(compiled.count, bucket)
           }
-          bucket.push({key, paramMap, rank, routeObj, staticChecks})
+          bucket.push({key, routeObj, ...compiled})
         }
-        for (const bucket of methodMap.values()) bucket.sort(bySpecificity)
+        for (const bucket of methodMap.values()) bucket.sort(RoutePattern.bySpecificity)
         if (methodMap.size > 0) {
           index[route][method] = methodMap
         }
