@@ -219,6 +219,17 @@ describe('Auth.login() throttling', () => {
     expect(Ipc._memoryStore.size).toBe(0)
   })
 
+  it('gives back the attempt taken from one counter when taking from the other fails', async () => {
+    const take = Ipc.take.bind(Ipc)
+    jest.spyOn(Ipc, 'take').mockImplementation(async (key, ...rest) => {
+      if (key === IP_KEY) throw new Error('IPC request timed out: take')
+      return take(key, ...rest)
+    })
+
+    await expect(fail()).rejects.toThrow('timed out')
+    expect(Ipc._memoryStore.size).toBe(0)
+  })
+
   it('does not throttle logins without a password (auto-login, magic link)', async () => {
     const auth = makeAuth()
     await expect(auth.loginThrottled({id: 1})).resolves.toBe(false)

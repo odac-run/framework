@@ -400,13 +400,18 @@ class Auth {
   // An attempt is counted before its password is checked. Reading the counters first and
   // counting the failure after the check let concurrent requests all pass the limit while
   // their scrypt checks were still running. A full counter is left as it is, so refused attempts
-  // never add to it; each result names the window its hit went to.
+  // never add to it; each result names the window its hit went to. A take that fails gives back
+  // the one that succeeded before the error propagates, so a counter-store fault leaves no stray hit.
   async #reserveLoginAttempt(throttle) {
-    const [account, ip] = await Promise.all([
+    const [account, ip] = await Promise.allSettled([
       Odac.Ipc.take(throttle.account, throttle.maxAccount, throttle.window),
       Odac.Ipc.take(throttle.ip, throttle.maxIp, throttle.window)
     ])
-    return {account, ip}
+    const reserved = {account: account.value ?? {taken: false}, ip: ip.value ?? {taken: false}}
+    const failure = [account, ip].find(result => result.status === 'rejected')
+    if (!failure) return reserved
+    await this.#releaseLoginAttempt(throttle, reserved)
+    throw failure.reason
   }
 
   // Returns a reserved attempt that did not end as a wrong password (refused for the limit,
