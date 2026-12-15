@@ -674,6 +674,7 @@ class Route {
     Odac.Route.buff = name
     delete require.cache[resolved]
     const previousJobs = Cron.clear(name)
+    const previousMtime = routes2[name]
     routes2[name] = mtime
     const previousWs = this.#wsServer.unrouteSite(name)
 
@@ -699,9 +700,15 @@ class Route {
     delete Odac.Route.buff
 
     // Saved again while it loaded: what ran may have been a partial write, so the routes it did
-    // not register stay until the next cycle loads the finished file (its mtime is newer).
+    // not register stay until the next cycle loads the finished file. The file's recorded mtime
+    // is put back, so that cycle loads it even when the save kept the mtime (a coarse timestamp,
+    // an atomic replace) and only the size changed.
     const after = await fsPromises.stat(filePath).catch(() => null)
-    if (!after || after.mtimeMs !== mtime || after.size !== stat.size) return
+    if (!after || after.mtimeMs !== mtime || after.size !== stat.size) {
+      if (previousMtime === undefined) delete routes2[name]
+      else routes2[name] = previousMtime
+      return
+    }
 
     // Drop routes of every type (page, post, put, error, ...) the file no longer defines.
     const site = this.routes[name]

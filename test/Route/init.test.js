@@ -308,6 +308,29 @@ global.Odac = {Route: route, Config: {debug: ${debug}}}
     ])
   })
 
+  it('loads a file saved again mid-load under the same mtime once the save is done', async () => {
+    // The second version rewrites itself while it runs (a save landing mid-load) and keeps its
+    // mtime, as a coarse file-system timestamp would; only the size changes.
+    const finished = "module.exports = Odac => Odac.Route.get('/c', () => 1) // done"
+    const rewrite =
+      "const fs = require('fs'); const {mtime} = fs.statSync(__filename); " +
+      `fs.writeFileSync(__filename, ${JSON.stringify(finished)}); fs.utimesSync(__filename, mtime, mtime); ` +
+      "module.exports = Odac => Odac.Route.get('/b', () => 1)"
+    const {results} = await run(`[
+      {files: [['route/www.js', "module.exports = Odac => Odac.Route.get('/a', () => 1)", -60]],
+       check: r => [!!r.routes.www.get['/a'], !!r.routes.www.get['/c']]},
+      {files: [['route/www.js', ${JSON.stringify(rewrite)}, -30]],
+       check: r => [!!r.routes.www.get['/a'], !!r.routes.www.get['/c']]},
+      {files: [],
+       check: r => [!!r.routes.www.get['/a'], !!r.routes.www.get['/c']]}
+    ]`)
+    expect(results).toEqual([
+      [true, false],
+      [true, false],
+      [false, true]
+    ])
+  })
+
   it('finishes the cycle when an atomic save removes a route file mid-cycle', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odac-route-'))
     fs.mkdirSync(path.join(dir, 'route'))
