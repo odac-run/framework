@@ -28,7 +28,7 @@ Routes are defined in the `route/` directory. ODAC uses a two-phase routing stra
 6.  **Rate Limiting**: Built in. Never hand-roll a limiter with an in-memory `Map`; it is per worker and wrong under the cluster.
     -   Per route: `{rateLimit: {max, window = 60000, key}}` in the options of `get`/`post`/any verb (and `auth.get`/`auth.post`). Each route + verb has its own budget.
     -   Shared budget across routes: `Odac.Route.use(Odac.Route.rateLimit({max, window, name}))`. Give it a stable `name`.
-    -   `key(Odac)` defaults to the client IP, with IPv6 grouped per `/64` (`request.ipv6Prefix`). Do not write `key: Odac => Odac.Request.ip`: it counts every IPv6 address separately. Return `null`/`undefined`/`''` to exempt a request.
+    -   `key(Odac)` defaults to the client IP, with IPv6 grouped per `/64` (`request.ipv6Prefix`); IPv4-mapped IPv6 (`::ffff:a.b.c.d`, any spelling) counts as its IPv4 address. Do not write `key: Odac => Odac.Request.ip`: it counts every IPv6 address separately. Return `null`/`undefined`/`''` to exempt a request.
     -   Counted through `Odac.Ipc`, so the limit covers all workers (and all hosts with Redis). Fixed, clock-aligned windows; up to `2 × max` in a burst across a boundary.
     -   Runs after the auth gate, before session/CSRF/controller. Over the limit: `429` + `Retry-After` (customize with `Odac.Route.error(429, ...)`). Every counted response carries `RateLimit-Limit/Remaining/Reset`.
     -   Fails open (logged) if IPC is unreachable or `key` throws. An invalid declaration throws at route-file load.

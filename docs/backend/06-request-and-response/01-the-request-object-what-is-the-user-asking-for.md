@@ -89,7 +89,7 @@ Entries can be IP addresses, CIDR ranges or the names `loopback` and `private`; 
 
 #### IPv6 clients and IP-based limits
 
-An IPv6 subscriber is given a whole network (at least a `/64`, often a `/56` or `/48`) and can send each request from a different address in it. The built-in IP-based limits (login throttling, `rateLimit` without a `key`, `validator.brute()` and the magic-link limit) therefore count an IPv6 client per network, not per address. IPv4 addresses are counted one by one. `Odac.Request.ip` itself is always the full address.
+An IPv6 subscriber is given a whole network (at least a `/64`, often a `/56` or `/48`) and can send each request from a different address in it. The built-in IP-based limits (login throttling, `rateLimit` without a `key`, `validator.brute()` and the magic-link limit) therefore count an IPv6 client per network, not per address. IPv4 addresses are counted one by one, including IPv4-mapped IPv6 addresses (`::ffff:203.0.113.9` in any spelling), which count as the IPv4 address they carry. `Odac.Request.ip` itself is always the full address.
 
 ```json
 {

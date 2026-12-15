@@ -40,6 +40,18 @@ describe('ipScope()', () => {
     expect(ipScope('64:ff9b::192.0.2.33', 128)).toBe('64:ff9b:0:0:0:0:c000:221/128')
   })
 
+  it('returns an IPv4-mapped address as its IPv4 address, in any spelling', () => {
+    for (const ip of ['::ffff:203.0.113.1', '::FFFF:203.0.113.1', '0:0:0:0:0:ffff:203.0.113.1', '::ffff:cb00:7101']) {
+      expect(ipScope(ip)).toBe('203.0.113.1')
+    }
+    expect(ipScope('::ffff:203.0.113.1')).not.toBe(ipScope('::ffff:203.0.113.2'))
+  })
+
+  it('does not treat neighbours of the mapped range as IPv4', () => {
+    expect(ipScope('::fffe:203.0.113.1')).toBe('0:0:0:0:0:0:0:0/64')
+    expect(ipScope('1::ffff:203.0.113.1')).toBe('1:0:0:0:0:0:0:0/64')
+  })
+
   it('ignores a zone id', () => {
     expect(ipScope('fe80::1%eth0')).toBe('fe80:0:0:0:0:0:0:0/64')
   })
