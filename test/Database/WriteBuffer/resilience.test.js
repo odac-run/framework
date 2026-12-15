@@ -192,6 +192,49 @@ describe('WriteBuffer - poison rows', () => {
     expect(await WriteBuffer.deadLetters('default', 'missing_table')).toHaveLength(0)
   })
 
+  it('keeps a dead letter indexed when a clear runs between indexing and storing it', async () => {
+    WriteBuffer._config.maxInsertAttempts = 1
+    await WriteBuffer.insert('default', 'events', {type: null})
+    const lsettle = Ipc.lsettle.bind(Ipc)
+    jest.spyOn(Ipc, 'lsettle').mockImplementationOnce(async (...args) => {
+      // The clear finds the list still empty and unindexes it before the letters land.
+      await WriteBuffer.clearDeadLetters('default', 'events')
+      return lsettle(...args)
+    })
+
+    await WriteBuffer.flush()
+    await WriteBuffer._writeCheckpoint()
+
+    expect(await Ipc.smembers('wb:idx:dlq')).toContain('default:events')
+    expect(storageData.get('wb:d:default:events').map(letter => letter.row)).toEqual([{type: null}])
+  })
+
+  it('leaves the queue in place during an outage instead of rewriting it', async () => {
+    for (const type of ['a', 'b', 'c']) await WriteBuffer.insert('default', 'events', {type})
+    jest
+      .spyOn(WriteBuffer, '_insertItems')
+      .mockImplementation(async (_knex, _table, items) => items.map(item => ({item, error: new Error('down')})))
+    jest.spyOn(WriteBuffer, '_reachable').mockResolvedValue(false)
+    const lsettle = jest.spyOn(Ipc, 'lsettle')
+
+    await WriteBuffer.flush()
+    await WriteBuffer.insert('default', 'events', {type: 'd'})
+    await WriteBuffer.flush()
+
+    expect(lsettle).not.toHaveBeenCalled()
+    expect((await Ipc.lrange('wb:q:default:events', 0, -1)).map(item => item.type)).toEqual(['a', 'b', 'c', 'd'])
+
+    WriteBuffer._insertItems.mockRestore()
+    WriteBuffer._reachable.mockResolvedValue(true)
+    // The first flush settles the claim taken during the outage, the next one the rows behind it.
+    await WriteBuffer.flush()
+    expect((await db('events').select('type').orderBy('id')).map(r => r.type)).toEqual(['a', 'b', 'c'])
+    await WriteBuffer.flush()
+
+    expect((await db('events').select('type').orderBy('id')).map(r => r.type)).toEqual(['a', 'b', 'c', 'd'])
+    expect(await Ipc.lrange('wb:q:default:events', 0, -1)).toEqual([])
+  })
+
   it('starts at most one auto-flush at a time per process', async () => {
     WriteBuffer._config.maxQueueSize = 1
     let release

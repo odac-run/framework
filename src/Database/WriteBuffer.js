@@ -581,6 +581,16 @@ class WriteBuffer {
       // Every row failing while the database answers points at the rows; otherwise it is an
       // outage, which must not use up the rows' attempts.
       const rowsAtFault = failed.length > 0 && (failed.length < items.length || (await this._reachable(knex)))
+      if (failed.length > 0 && !rowsAtFault) {
+        // An outage leaves every claimed row unchanged at the head of the queue: settling would
+        // only remove and append them again (the whole queue in one call, every flush, out of
+        // order). The claim stays; the next flush takes it over and retries the same rows.
+        console.error(
+          `\x1b[31m[WriteBuffer]\x1b[0m Queue flush failed for ${table} (${items.length} row(s) kept):`,
+          failed[0].error?.message
+        )
+        continue
+      }
       const retry = []
       const dead = []
       for (const {item, error} of failed) {
@@ -600,6 +610,9 @@ class WriteBuffer {
         )
         continue
       }
+      // Indexed again now that the letters exist: a clearDeadLetters() that ran between the add
+      // above and the settle found the list empty and unindexed it.
+      if (letters.length > 0) await Odac.Ipc.sadd('wb:idx:dlq', queueKey)
 
       if (dead.length > 0) {
         await this._trimDeadLetters(queueKey, dead.length - letters.length)
