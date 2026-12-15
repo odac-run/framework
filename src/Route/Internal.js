@@ -1,6 +1,16 @@
 const nodeCrypto = require('crypto')
 const Lang = require('../Lang.js')
 
+const FORM_ENDPOINT = '/_odac/form'
+
+// Whether a request URL is the custom form endpoint, ignoring its query and a trailing slash
+// (the router matches both).
+function isFormEndpoint(url) {
+  if (typeof url !== 'string') return false
+  const path = url.split('?')[0]
+  return path === FORM_ENDPOINT || path === FORM_ENDPOINT + '/'
+}
+
 // Placeholder origin used to resolve a redirect target exactly the way a browser would.
 const REDIRECT_BASE = 'http://odac.invalid'
 
@@ -80,17 +90,17 @@ class Internal {
   }
 
   /**
-   * Serves a form submission in the context of the page that rendered the form: its language
-   * (bindLanguage) and its route params.
+   * Serves a form submission under the route params of the page that rendered the form.
    * Why: the URL a form posts to has no params of the page, so an `action` that reads
    * `Odac.Request.data.url` (the project or organization of `/@{org}/{project}/...`) would act
    * outside the page it was submitted from. The params come from the session record the server
    * wrote at render time, never from the request, and only fill keys the submit URL lacks.
+   * Callers bind them only after the record passed its expiry, session, user-agent and IP
+   * checks: a record that fails them must leave the request untouched.
    * @param {object} Odac The request's Odac instance.
    * @param {object} formData The form's session record (see Form.storeConfig).
    */
-  static bindContext(Odac, formData) {
-    this.bindLanguage(Odac, formData)
+  static bindParams(Odac, formData) {
     const params = formData?.params
     const url = Odac.Request?.data?.url
     if (!params || typeof params !== 'object' || !url || typeof url !== 'object') return
@@ -134,7 +144,7 @@ class Internal {
       })
     }
 
-    this.bindContext(Odac, formData)
+    this.bindLanguage(Odac, formData)
 
     if (formData.expires < Date.now()) {
       Odac.Request.session(`_register_form_${token}`, null)
@@ -164,6 +174,8 @@ class Internal {
         errors: {_odac_form: __('Invalid request')}
       })
     }
+
+    this.bindParams(Odac, formData)
 
     const config = formData.config
     const validator = Odac.validator()
@@ -303,7 +315,7 @@ class Internal {
       })
     }
 
-    this.bindContext(Odac, formData)
+    this.bindLanguage(Odac, formData)
 
     if (formData.expires < Date.now()) {
       Odac.Request.session(`_login_form_${token}`, null)
@@ -333,6 +345,8 @@ class Internal {
         errors: {_odac_form: __('Invalid request')}
       })
     }
+
+    this.bindParams(Odac, formData)
 
     const config = formData.config
     const validator = Odac.validator()
@@ -411,7 +425,7 @@ class Internal {
       })
     }
 
-    this.bindContext(Odac, formData)
+    this.bindLanguage(Odac, formData)
 
     if (formData.expires < Date.now()) {
       Odac.Request.session(`_magic_login_form_${token}`, null)
@@ -432,6 +446,8 @@ class Internal {
         errors: {_odac_form: __('Invalid request security token')}
       })
     }
+
+    this.bindParams(Odac, formData)
 
     const config = formData.config
     const validator = Odac.validator()
@@ -575,7 +591,7 @@ class Internal {
     const formData = Odac.Request.session(`_custom_form_${token}`)
     if (!formData) return
 
-    this.bindContext(Odac, formData)
+    this.bindLanguage(Odac, formData)
 
     if (formData.expires < Date.now()) {
       Odac.Request.session(`_custom_form_${token}`, null)
@@ -585,6 +601,10 @@ class Internal {
     if (formData.sessionId !== Odac.Request.session('_client')) return
     if (formData.userAgent !== Odac.Request.header('user-agent')) return
     if (formData.ip !== Odac.Request.ip) return
+
+    // Only a submission to the form endpoint runs in the page's context; a token posted to any
+    // other route must not add the page's params to that route's own.
+    if (isFormEndpoint(Odac.Request.url)) this.bindParams(Odac, formData)
 
     const config = formData.config
     const validator = Odac.validator()
@@ -649,7 +669,7 @@ class Internal {
       })
     }
 
-    this.bindContext(Odac, formData)
+    this.bindLanguage(Odac, formData)
 
     if (formData.expires < Date.now()) {
       Odac.Request.session(`_custom_form_${token}`, null)
@@ -679,6 +699,8 @@ class Internal {
         errors: {_odac_form: __('Invalid request')}
       })
     }
+
+    this.bindParams(Odac, formData)
 
     if (await Odac.formValidator.error()) {
       return Odac.formValidator.result()

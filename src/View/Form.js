@@ -269,7 +269,7 @@ class Form {
       // The submission is answered in this language (see Internal.bindLanguage): the URL it
       // is posted to does not carry the language the page was selected in.
       lang: Odac.Lang?.current?.() ?? null,
-      // The submission runs with these route params (see Internal.bindContext): an action on a
+      // The submission runs with these route params (see Internal.bindParams): an action on a
       // page under `/@{org}/...` acts where the page was, not where `/_odac/form` is.
       params: this.routeParams(Odac)
     }

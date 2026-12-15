@@ -27,7 +27,7 @@ jest.mock('fs', () => ({
 const TOKEN = 'tok123'
 const HEADERS = {'user-agent': 'jest-agent', 'ACCEPT-LANGUAGE': 'en-US,en;q=0.9'}
 
-function makeOdac({formLang = 'tr', type = 'custom', ip = '127.0.0.1', config = {}, params, url = {}} = {}) {
+function makeOdac({formLang = 'tr', type = 'custom', ip = '127.0.0.1', config = {}, params, url = {}, path = '/_odac/form'} = {}) {
   const session = {
     _client: 'client-1',
     [`_${type}_form_${TOKEN}`]: {
@@ -50,6 +50,7 @@ function makeOdac({formLang = 'tr', type = 'custom', ip = '127.0.0.1', config = 
     return: jest.fn(data => data),
     validator: () => ({error: async () => false, result: () => ({})}),
     Request: {
+      url: path,
       data: {url},
       ip: '127.0.0.1',
       header: jest.fn(name => HEADERS[name]),
@@ -161,6 +162,63 @@ describe('Internal.bindLanguage()', () => {
       await Internal.processForm(Odac)
 
       expect(Odac.Request.data.url).toEqual({})
+    })
+
+    it('leaves the params alone when the form has expired', async () => {
+      const Odac = makeOdac({params: {org: 'acme'}})
+      Odac.session[`_custom_form_${TOKEN}`].expires = Date.now() - 1
+
+      await Internal.processForm(Odac)
+
+      expect(Odac.Request.data.url).toEqual({})
+    })
+
+    it.each([
+      ['session', o => (o.session._client = 'client-2')],
+      ['user agent', o => (o.Request.header = jest.fn(() => 'other-agent'))],
+      ['IP', o => (o.Request.ip = '10.0.0.9')]
+    ])('leaves the params alone when the %s does not match the form', async (_name, tamper) => {
+      const Odac = makeOdac({params: {org: 'acme'}})
+      tamper(Odac)
+
+      await Internal.processForm(Odac)
+
+      expect(Odac.Request.data.url).toEqual({})
+    })
+
+    it('leaves the params alone for a token posted to a route other than the form endpoint', async () => {
+      const Odac = makeOdac({params: {org: 'acme'}, path: '/api/save'})
+
+      await Internal.processForm(Odac)
+
+      expect(Odac.Request.data.url).toEqual({})
+      expect(Odac.formData).toEqual({})
+    })
+
+    it('binds the params on the form endpoint with a query or a trailing slash', async () => {
+      for (const path of ['/_odac/form?x=1', '/_odac/form/']) {
+        const Odac = makeOdac({params: {org: 'acme'}, path})
+        await Internal.processForm(Odac)
+        expect(Odac.Request.data.url).toEqual({org: 'acme'})
+      }
+    })
+
+    it.each(['login', 'register'])('leaves the params alone when a %s form fails its session checks', async type => {
+      const Odac = makeOdac({type, params: {org: 'acme'}, ip: '10.0.0.1'})
+      Odac.Auth = {loginThrottled: async () => false, login: async () => true, register: async () => ({success: true})}
+
+      await Internal[type](Odac)
+
+      expect(Odac.Request.data.url).toEqual({})
+    })
+
+    it('binds the params of a login form that passed its checks', async () => {
+      const Odac = makeOdac({type: 'login', params: {org: 'acme'}})
+      Odac.Auth = {loginThrottled: async () => false, login: async () => true}
+
+      await Internal.login(Odac)
+
+      expect(Odac.Request.data.url).toEqual({org: 'acme'})
     })
 
     it('keeps the params when the token is rotated after a successful action', async () => {
