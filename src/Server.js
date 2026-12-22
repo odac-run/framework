@@ -50,6 +50,8 @@ function logUnhandledRejection(reason) {
 
 // Message that carries the error of a crashed worker to the primary and on to its replacement.
 const CRASH_MESSAGE = 'odac:dev-crash'
+// Message that gives a worker everything that currently fails to compile.
+const BUILD_MESSAGE = 'odac:dev-build'
 
 /**
  * Hands the error that ends this worker to the primary.
@@ -148,7 +150,17 @@ module.exports = {
         cluster.on('message', (worker, msg) => {
           if (msg?.type === CRASH_MESSAGE) crash = msg.report
         })
+        // The CSS and JS compilers belong to this process; a replaced worker gets the list again.
+        const builds = require('./Cli/BuildFailures.js').current
+        const tell = (worker, failures) => {
+          if (worker.isConnected()) worker.send({type: BUILD_MESSAGE, failures}, () => {})
+        }
+        builds.onChange(failures => {
+          for (const worker of Object.values(cluster.workers)) tell(worker, failures)
+        })
         cluster.on('listening', worker => {
+          const failures = builds.list()
+          if (failures.length > 0) tell(worker, failures)
           if (!crash) return
           const report = crash
           crash = null
@@ -427,6 +439,7 @@ module.exports = {
       process.on('message', msg => {
         if (msg === 'shutdown') drain(0)
         else if (msg?.type === CRASH_MESSAGE) Odac.Route.errorOverlay?.crashed(msg.report)
+        else if (msg?.type === BUILD_MESSAGE) Odac.Route.errorOverlay?.builds(msg.failures)
       })
 
       /**

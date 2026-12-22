@@ -3,11 +3,14 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const readline = require('node:readline')
-const {execSync, spawn, spawnSync} = require('node:child_process')
+const {execSync, spawnSync} = require('node:child_process')
 const cluster = require('node:cluster')
 const Env = require('../src/Env')
 const {buildConnections} = require('../src/Database/ConnectionFactory')
 const {copyTemplate} = require('../src/Cli/Scaffold')
+const BuildFailures = require('../src/Cli/BuildFailures')
+const StyleWatcher = require('../src/Cli/StyleWatcher')
+const scriptFailures = require('../src/Cli/scriptFailures')
 
 const command = process.argv[2]
 const args = process.argv.slice(3)
@@ -331,7 +334,8 @@ async function watchJs(configs, options) {
         format: 'iife',
         treeShaking: false,
         legalComments: 'none',
-        logLevel: 'warning'
+        logLevel: 'warning',
+        plugins: [scriptFailures(BuildFailures.current, name)]
       })
 
       await ctx.watch()
@@ -677,44 +681,17 @@ async function run() {
 
       console.log(`🎨 \x1b[36mODAC Styles:\x1b[0m Watching for changes (${names})`)
 
-      configs.forEach(({input, cssOutput, name, isCustom}) => {
-        let tailwindProcess = null
-
-        const startWatcher = () => {
-          tailwindProcess = spawn(process.execPath, [tailwindCli(), '-i', input, '-o', cssOutput, '--watch=always'], {
-            stdio: ['pipe', 'ignore', 'pipe'],
-            cwd: process.cwd()
-          })
-
-          tailwindProcess.stderr.on('data', chunk => {
-            const raw = chunk.toString()
-            const lines = raw.split('\n')
-            for (const line of lines) {
-              const clean = line.replace(/\x1B\[[0-9;]*[JKmsu]/g, '').trim()
-              if (!clean || clean.startsWith('Done in') || clean.startsWith('≈')) continue
-              process.stderr.write(`\x1b[31m[ODAC Style Error]\x1b[0m ${line}\n`)
-            }
-          })
-
-          tailwindProcess.on('error', err => {
-            console.error(`❌ \x1b[31m[ODAC Style Error]\x1b[0m Failed to start watcher for ${name}:`, err.message)
-          })
-
-          tailwindProcess.on('exit', code => {
-            if (code !== 0 && code !== null) {
-              console.warn(`⚠️  Tailwind watcher for ${name} exited unexpectedly (code ${code}). Restarting in 1s...`)
-              setTimeout(startWatcher, 1000)
-            }
-          })
-        }
-
-        startWatcher()
-
-        tails.push({
-          kill: () => {
-            if (tailwindProcess) tailwindProcess.kill()
-          }
+      configs.forEach(({input, cssOutput, name}) => {
+        const watcher = new StyleWatcher({
+          cli: tailwindCli(),
+          input,
+          output: cssOutput,
+          name,
+          cwd: process.cwd(),
+          report: failures => BuildFailures.current.set(`css:${name}`, failures)
         })
+        watcher.start()
+        tails.push({kill: () => watcher.stop()})
       })
 
       const cleanup = () => {

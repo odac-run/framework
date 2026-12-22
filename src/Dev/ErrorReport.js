@@ -5,7 +5,7 @@ const {inspect} = require('util')
 
 const FRAMEWORK_DIR = path.resolve(__dirname, '../..')
 // Files whose content may be shown. Configuration (`odac.json`, `.env`) is left out: it holds secrets.
-const SOURCE_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.html', '.css'])
+const SOURCE_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.html', '.css'])
 const MAX_SOURCE_SIZE = 2 * 1024 * 1024
 const MAX_MESSAGE = 4000
 const MAX_LINE = 300

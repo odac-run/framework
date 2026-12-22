@@ -282,6 +282,14 @@ describe('Server.init()', () => {
       expect(overlay.crashed).toHaveBeenCalledWith({message: 'crash'})
     })
 
+    it('gives the overlay what fails to compile, and ignores it without one', () => {
+      const failures = [{error: {message: 'css'}, context: {}}]
+      expect(() => added('message')({type: 'odac:dev-build', failures})).not.toThrow()
+      const overlay = (global.Odac.Route.errorOverlay = {builds: jest.fn()})
+      added('message')({type: 'odac:dev-build', failures})
+      expect(overlay.builds).toHaveBeenCalledWith(failures)
+    })
+
     it('does not start a second drain on a repeated exception', () => {
       added('uncaughtException')(new Error('first'))
       added('uncaughtException')(new Error('second'))
@@ -334,6 +342,32 @@ describe('Server.init()', () => {
       cluster.emit('listening', next, {})
       expect(next.send).toHaveBeenCalledTimes(1)
       expect(next.send).toHaveBeenCalledWith(message, expect.any(Function))
+    })
+
+    it('tells running and new workers what fails to compile, only under odac dev', () => {
+      // The list is shared by the process; earlier tests may still listen to the old one.
+      jest.resetModules()
+      const builds = require('../../src/Cli/BuildFailures.js').current
+      const failures = [{error: {name: 'Error', message: 'css'}, context: {}}]
+      const worker = connected => ({send: jest.fn(), isConnected: () => connected})
+      const [running, leaving, next] = [worker(true), worker(false), worker(true)]
+      cluster.workers = {1: running, 2: leaving}
+      try {
+        builds.set('css:app.css', failures)
+        cluster.emit('listening', next, {})
+        expect(running.send).not.toHaveBeenCalled()
+        expect(next.send).not.toHaveBeenCalled()
+
+        global.Odac.Route.errorOverlay = {}
+        Server.init()
+        cluster.emit('listening', next, {})
+        expect(next.send).toHaveBeenCalledWith({type: 'odac:dev-build', failures}, expect.any(Function))
+        builds.set('css:app.css', [])
+        expect(running.send).toHaveBeenCalledWith({type: 'odac:dev-build', failures: []}, expect.any(Function))
+        expect(leaving.send).not.toHaveBeenCalled()
+      } finally {
+        builds.set('css:app.css', [])
+      }
     })
 
     it('respawns a long-running worker immediately', () => {

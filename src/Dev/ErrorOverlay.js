@@ -45,6 +45,8 @@ class ErrorOverlay {
   #send
   #version
   #standing = new Map()
+  #builds = []
+  #buildsUpdate = 0
   #attached = new WeakMap()
   #held = []
 
@@ -121,12 +123,14 @@ class ErrorOverlay {
   }
 
   /**
-   * Describes an error for another process to show. Never rejects.
+   * Describes an error without showing it. Never rejects.
+   * @param {*} error
+   * @param {object} [context] See ErrorReport.describe().
    * @returns {Promise<object|null>}
    */
-  async describe(error) {
+  async describe(error, context) {
     try {
-      return await this.#report.describe(error)
+      return await this.#report.describe(error, context)
     } catch (e) {
       this.#log('The error overlay could not record an error', e)
       return null
@@ -169,6 +173,24 @@ class ErrorOverlay {
     if (known.report) this.#send(this.message())
   }
 
+  /**
+   * Replaces the standing errors of the CSS and JS compilers.
+   * Why the whole list at once: one mistake turning into another is a single change for the tabs,
+   * so the overlay does not close and open again in between.
+   * @param {Array<{error: object, context: object}>} failures See src/Cli/BuildFailures.js.
+   */
+  async builds(failures) {
+    const update = ++this.#buildsUpdate
+    const described = failures.slice(0, MAX_STANDING).map(({error, context}) => this.describe(error, context))
+    const reports = (await Promise.all(described)).filter(Boolean)
+    // A later list was given while the files of this one were read.
+    if (update !== this.#buildsUpdate) return
+    const ids = list => list.map(({id}) => id).join()
+    const repeated = ids(reports) === ids(this.#builds)
+    this.#builds = reports
+    if (!repeated) this.#send(this.message())
+  }
+
   /** What a tab receives when it connects: the standing errors, and recent ones it may have missed. */
   greeting() {
     const now = Date.now()
@@ -182,7 +204,9 @@ class ErrorOverlay {
 
   /** The standing errors, as the message every tab receives when they change. */
   message() {
-    return {errors: [...this.#standing.values()].map(({report}) => report).filter(Boolean)}
+    const reports = [...this.#standing.values()].map(({report}) => report).filter(Boolean)
+    // Two scripts that import the same broken file fail with the same error.
+    return {errors: [...new Map([...reports, ...this.#builds].map(report => [report.id, report])).values()]}
   }
 
   /**
