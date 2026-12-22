@@ -5,6 +5,7 @@ const path = require('path')
 const {pipeline} = require('stream')
 
 const Hook = require('./Hook.js')
+const AssetCache = require('./Route/AssetCache.js')
 const Cron = require('./Route/Cron.js')
 const DevReload = require('./Route/DevReload.js')
 const Internal = require('./Route/Internal.js')
@@ -50,6 +51,7 @@ class Route {
   #failedLoads = new Map()
   #wsServer = new WebSocketServer()
   #configCache = {}
+  #assetCache = new AssetCache()
   #paramIndex = {}
   #paramIndexDirty = false
   // Counts route file loads. Each route is stamped with the load that registered it, so a load
@@ -310,6 +312,13 @@ class Route {
       const relativePath = path.relative(publicDir, publicPath)
 
       if (!relativePath.startsWith('..') && !path.isAbsolute(relativePath) && !StaticFile.isHidden(relativePath)) {
+        // HEAD needs no body, so it goes straight to the descriptor path below.
+        if (!Odac.Config.debug && Odac.Request.method !== 'head' && AssetCache.accepts(publicPath)) {
+          const readHeader = name => Odac.Request.header(name)
+          const cached = await this.#assetCache.get(publicPath, meta => !StaticFile.isFresh(readHeader, meta.etag, meta.mtimeMs))
+          if (cached) return this.#asset(Odac, cached.meta, cached.content && (range => this.#slice(cached.content, range)))
+        }
+
         // The response is built from the opened descriptor: its fstat gives the size and
         // validators of exactly the bytes streamed, even if the file is replaced meanwhile.
         let handle = null

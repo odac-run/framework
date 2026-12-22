@@ -278,4 +278,97 @@ describe('Route static files', () => {
       expect(odac.Request.abort).toHaveBeenCalledWith(404)
     })
   })
+  describe('production memory cache', () => {
+    let open
+
+    // Files are cached once their last change has settled; the tests write them just before.
+    beforeEach(() => {
+      const now = Date.now
+      jest.spyOn(Date, 'now').mockImplementation(() => now() + 60000)
+      open = jest.spyOn(fs.promises, 'open')
+    })
+
+    afterEach(() => jest.restoreAllMocks())
+
+    const get = async (url, options) => {
+      const odac = createOdac(url, {debug: false, ...options})
+      const body = await route.check(odac)
+      return {...odac.response, body, abort: odac.Request.abort}
+    }
+
+    it('opens a stylesheet once and answers with the same headers from memory', async () => {
+      writePublic('app.css', 'body{}')
+      const first = await get('/app.css')
+      const second = await get('/app.css?v=2')
+      expect(open).toHaveBeenCalledTimes(1)
+      expect(second.body.toString()).toBe('body{}')
+      expect(second.headers['Cache-Control']).toBe('public, max-age=31536000, immutable')
+      expect({...second.headers, 'Cache-Control': first.headers['Cache-Control']}).toEqual(first.headers)
+      expect(first.headers).toEqual(expect.objectContaining({'Content-Type': 'text/css; charset=utf-8', 'Content-Length': 6}))
+      expect(first.headers['Content-Encoding']).toBeUndefined()
+    })
+
+    it('sends the same validators as the streamed response', async () => {
+      writePublic('app.js', 'run()')
+      const dev = createOdac('/app.js')
+      await readAll(await route.check(dev))
+      expect((await get('/app.js')).headers).toEqual(dev.response.headers)
+    })
+
+    it('serves a replaced file on the next request and 404s a deleted one', async () => {
+      const file = writePublic('app.js', 'one')
+      await get('/app.js')
+      fs.writeFileSync(file, 'second')
+      const changed = await get('/app.js')
+      expect(changed.body.toString()).toBe('second')
+      expect(changed.headers['Content-Length']).toBe(6)
+      fs.unlinkSync(file)
+      expect((await get('/app.js')).abort).toHaveBeenCalledWith(404)
+    })
+
+    it('slices ranges and answers 304 from memory', async () => {
+      writePublic('app.js', '0123456789')
+      const {headers} = await get('/app.js')
+      const range = await get('/app.js', {headers: {Range: 'bytes=2-4'}})
+      expect(range.status).toBe(206)
+      expect(range.body.toString()).toBe('234')
+      const fresh = await get('/app.js', {headers: {'If-None-Match': headers.ETag}})
+      expect(fresh.status).toBe(304)
+      expect(fresh.body).toBeUndefined()
+      expect(open).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not read an uncached file for a 304', async () => {
+      const {size, mtimeMs} = fs.statSync(writePublic('app.js', 'run()'))
+      const etag = `W/"${size.toString(16)}-${Math.floor(mtimeMs).toString(16)}"`
+      const fresh = await get('/app.js', {headers: {'If-None-Match': etag}})
+      expect(fresh.status).toBe(304)
+      expect(fresh.ended).toBe(true)
+      expect(open).not.toHaveBeenCalled()
+    })
+
+    it('answers HEAD without a body', async () => {
+      writePublic('app.js', 'run()')
+      const head = await get('/app.js', {method: 'head'})
+      expect(head.ended).toBe(true)
+      expect(head.body).toBeUndefined()
+      expect(head.headers['Content-Length']).toBe(5)
+    })
+
+    it('streams other file types and everything in debug mode', async () => {
+      writePublic('logo.svg', '<svg/>')
+      writePublic('app.js', 'run()')
+      for (const [url, options] of [['/logo.svg'], ['/app.js', {debug: true}]]) {
+        for (let i = 0; i < 2; i++) expect(await readAll((await get(url, options)).body)).toBeTruthy()
+      }
+      expect(open).toHaveBeenCalledTimes(4)
+    })
+
+    it('keeps hidden files and paths outside public/ unreachable', async () => {
+      writePublic('.secret/app.js', 'secret')
+      fs.writeFileSync(path.join(tmpDir, 'server.js'), 'secret')
+      for (const url of ['/.secret/app.js', '/..%2fserver.js']) expect((await get(url)).abort).toHaveBeenCalledWith(404)
+      expect(open).not.toHaveBeenCalled()
+    })
+  })
 })
