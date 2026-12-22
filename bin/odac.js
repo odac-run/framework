@@ -11,6 +11,7 @@ const {copyTemplate} = require('../src/Cli/Scaffold')
 const BuildFailures = require('../src/Cli/BuildFailures')
 const StyleWatcher = require('../src/Cli/StyleWatcher')
 const scriptFailures = require('../src/Cli/scriptFailures')
+const removeDevSourceMaps = require('../src/Cli/devSourceMaps')
 
 const command = process.argv[2]
 const args = process.argv.slice(3)
@@ -758,8 +759,12 @@ async function run() {
 
     // JS/TS Pipeline — production build with minification and tree-shaking
     const jsConfigs = getJsConfigs()
+    const jsOptions = getJsPipelineOptions()
+    if (!jsOptions.sourcemap) {
+      const bundles = jsConfigs.map(({output}) => output)
+      await removeDevSourceMaps(process.cwd(), bundles)
+    }
     if (jsConfigs.length > 0) {
-      const jsOptions = getJsPipelineOptions()
       const jsNames = jsConfigs.map(c => c.name).join(', ')
       console.log(`📦 Compiling scripts (${jsNames})...`)
 

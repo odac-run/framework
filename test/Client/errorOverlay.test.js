@@ -1,3 +1,8 @@
+const esbuild = require('esbuild')
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+
 /**
  * client/odac.dev.js: what the overlay shows for the errors of the page and of the dev stream.
  */
@@ -70,7 +75,8 @@ class FakeElement {
 }
 
 describe('ODAC error overlay', () => {
-  let documentElement, documentEvents, windowEvents, reload, sources
+  const ORIGIN = 'http://localhost:1071'
+  let documentElement, documentEvents, windowEvents, reload, sources, load
 
   const report = (id, over = {}) => ({
     id,
@@ -90,6 +96,7 @@ describe('ODAC error overlay', () => {
     windowEvents = {}
     sources = []
     reload = jest.fn()
+    load = jest.fn(async () => ({ok: false, status: 404}))
     documentElement = new FakeElement('html')
     documentElement.dataset = odac ? {odacDev: '1'} : {}
     global.document = {
@@ -100,7 +107,8 @@ describe('ODAC error overlay', () => {
       addEventListener: (name, listener) => (documentEvents[name] = listener)
     }
     global.window = {
-      location: {pathname: '/shop', search: '?p=1', reload},
+      location: {origin: ORIGIN, pathname: '/shop', search: '?p=1', reload},
+      fetch: (...args) => load(...args),
       addEventListener: (name, listener) => (windowEvents[name] = listener)
     }
     if (odac) window.Odac = {}
@@ -322,5 +330,218 @@ describe('ODAC error overlay', () => {
     expect(dialog().querySelector('h1').textContent).toContain('message b')
     push({errors: [report('a')]})
     expect(dialog().querySelector('h1').textContent).toContain('message a')
+  })
+
+  describe('errors of the browser', () => {
+    const BUNDLE = `${ORIGIN}/assets/js/app.js`
+    const SOURCE = `import {greet} from './_lib.js'
+
+// The caller.
+document.addEventListener('click', () => {
+  greet(null)
+})
+`
+    const LIB = `export function greet(user) {
+  return user.name
+}
+`
+    const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+    const thrown = (stack, over = {}) => ({name: 'TypeError', message: 'bad', stack, ...over})
+    const fail = (error, event = {}) =>
+      windowEvents.error({error, message: `Uncaught ${error}`, filename: BUNDLE, lineno: 1, colno: 1, ...event})
+    const openBadge = () => badge().listeners.click()
+    const serve = files => {
+      load = jest.fn(async url => ({ok: url in files, status: url in files ? 200 : 404, text: async () => files[url]}))
+    }
+
+    // Compiled by the real esbuild, with the options `odac dev` uses, into the project layout.
+    const bundle = async sourcemap => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'odac-map-')))
+      try {
+        fs.mkdirSync(path.join(root, 'view/js'), {recursive: true})
+        fs.writeFileSync(path.join(root, 'view/js/app.js'), SOURCE)
+        fs.writeFileSync(path.join(root, 'view/js/_lib.js'), LIB)
+        const {outputFiles} = await esbuild.build({
+          entryPoints: [path.join(root, 'view/js/app.js')],
+          outfile: path.join(root, 'public/assets/js/app.js'),
+          bundle: true,
+          format: 'iife',
+          sourcemap,
+          write: false
+        })
+        const files = Object.fromEntries(outputFiles.map(file => [`${ORIGIN}/assets/js/${path.basename(file.path)}`, file.text]))
+        const at = needle => {
+          const before = files[BUNDLE].slice(0, files[BUNDLE].indexOf(needle)).split('\n')
+          return `${BUNDLE}:${before.length}:${before.at(-1).length + 1}`
+        }
+        return {files, inner: at('user.name'), outer: at('greet(null)')}
+      } finally {
+        fs.rmSync(root, {recursive: true, force: true})
+      }
+    }
+
+    it.each([
+      ['Chrome', (inner, outer) => `TypeError: bad\n    at greet (${inner})\n    at HTMLDocument.<anonymous> (${outer})`],
+      ['Firefox', (inner, outer) => `greet@${inner}\nsetTimeout handler*later@${outer}\n`],
+      ['Safari', (inner, outer) => `greet@${inner}\n${outer}\n[native code]`]
+    ])('shows the original line for a %s stack', async (browser, stack) => {
+      const {files, inner, outer} = await bundle(true)
+      start({})
+      serve(files)
+      fail(thrown(stack(inner, outer)))
+      await settle()
+      expect(dialog().open).toBe(false)
+      expect(badge().hidden).toBe(false)
+      openBadge()
+      const text = dialog().textContent
+      expect(text).toContain('Browser error')
+      expect(text).toContain('TypeError: bad')
+      expect(text).toContain('view/js/_lib.js:2:10')
+      expect(text).toContain('view/js/app.js:5:3')
+      expect(text).not.toContain('handler*')
+      const failing = dialog()
+        .all()
+        .find(node => node.attributes.class === 'failing')
+      expect(failing.textContent).toBe('2  return user.name')
+    })
+
+    it('reads an inline source map', async () => {
+      const {files, inner} = await bundle('inline')
+      start({})
+      serve(files)
+      fail(thrown(`greet@${inner}`))
+      await settle()
+      openBadge()
+      expect(dialog().textContent).toContain('view/js/_lib.js:2:10')
+    })
+
+    it('shows the compiled line without a source map, also of a minified script', async () => {
+      start({})
+      serve({[BUNDLE]: `${'a;'.repeat(400)}fail();${'b;'.repeat(400)}`})
+      fail(thrown(`x@${BUNDLE}:1:801`))
+      await settle()
+      openBadge()
+      expect(dialog().textContent).toContain('/assets/js/app.js:1:801')
+      expect(dialog().querySelector('pre').textContent).toContain('fail();')
+      expect(dialog().querySelector('pre').textContent.length).toBeLessThan(400)
+    })
+
+    it('never requests a page, another origin or its own files for a stack', async () => {
+      start({})
+      serve({})
+      fail(thrown(`a@${ORIGIN}/shop?p=1:12:5\nb@https://cdn.test/lib.js:1:2\nc@${ORIGIN}/assets/js/odac.js:3:4`))
+      await settle()
+      openBadge()
+      expect(dialog().textContent).toContain('/shop:12:5')
+      expect(load).not.toHaveBeenCalled()
+    })
+
+    it('uses the place of the event for a script that does not parse', async () => {
+      start({})
+      serve({[BUNDLE]: 'ok()\nconst = 1\n'})
+      fail({name: 'SyntaxError', message: 'Unexpected token', stack: 'SyntaxError: Unexpected token'}, {lineno: 2, colno: 7})
+      await settle()
+      openBadge()
+      expect(dialog().textContent).toContain('/assets/js/app.js:2:7')
+    })
+
+    it.each([
+      ['an extension', () => fail(thrown('at x (chrome-extension://abc/content.js:1:2)'), {filename: ''})],
+      ['an extension around page code', () => fail(thrown(`x@moz-extension://a-b/c.js:1:2\ny@${BUNDLE}:1:2`))],
+      ['another origin', () => fail(thrown('x@https://cdn.test/lib.js:1:2'), {filename: 'https://cdn.test/lib.js'})],
+      ['an opaque script', () => fail(null, {message: 'Script error.', filename: '', lineno: 0, colno: 0})],
+      ['a ResizeObserver notice', () => fail(undefined, {message: 'ResizeObserver loop completed with undelivered notifications.'})],
+      ['the overlay itself', () => fail(thrown(`x@${ORIGIN}/_odac/dev/overlay.js:1:2`))]
+    ])('ignores %s', (name, act) => {
+      start({})
+      act()
+      expect(root()).toBeUndefined()
+    })
+
+    it('shows an error a library of another origin throws for the page', async () => {
+      start({})
+      fail(thrown(`x@https://cdn.test/lib.js:1:2\ny@${BUNDLE}:7:3`))
+      await settle()
+      openBadge()
+      expect(dialog().querySelector('p').textContent).toBe('/assets/js/app.js:7:3')
+    })
+
+    it.each([
+      ['plain text', 'Error: plain text'],
+      [undefined, 'Error: Thrown value: undefined'],
+      [null, 'Error: Thrown value: null'],
+      [{code: 7}, 'Error: Thrown value: {"code":7}'],
+      [
+        {
+          get message() {
+            throw new Error('no')
+          }
+        },
+        'Error: Unreadable thrown value'
+      ],
+      [{name: 'Error', message: 'outer', cause: {name: 'RangeError', message: 'inner'}}, 'Caused by RangeError: inner']
+    ])('describes the rejection %#', (reason, expected) => {
+      start({})
+      windowEvents.unhandledrejection({reason})
+      openBadge()
+      expect(dialog().textContent).toContain(expected)
+    })
+
+    it('counts an error in a loop without redrawing it or reading its script again', async () => {
+      start({})
+      const error = thrown(`x@${BUNDLE}:1:2`)
+      fail(error)
+      await settle()
+      openBadge()
+      const drawn = dialog().querySelector('h1')
+      const calls = load.mock.calls.length
+      for (let i = 0; i < 99; i++) fail(error)
+      expect(dialog().textContent).toContain('Browser error (100 times)')
+      expect(dialog().querySelector('h1')).toBe(drawn)
+      expect(load).toHaveBeenCalledTimes(calls)
+      button('Close').listeners.click()
+      fail(error)
+      expect(dialog().open).toBe(false)
+      expect(badge().textContent).toBe('1 error')
+    })
+
+    it('is bounded when every message differs', () => {
+      start({})
+      for (let i = 0; i < 50; i++) windowEvents.unhandledrejection({reason: `e${i}`})
+      expect(badge().textContent).toBe('20 errors')
+    })
+
+    it('stays behind a server error, which still opens at once', () => {
+      start({})
+      windowEvents.unhandledrejection({reason: 'browser'})
+      push({errors: [report('server')]})
+      expect(dialog().open).toBe(true)
+      expect(dialog().textContent).toContain('message server')
+      windowEvents.unhandledrejection({reason: 'later'})
+      expect(dialog().textContent).toContain('message server')
+      button('Close').listeners.click()
+      windowEvents.unhandledrejection({reason: 'newest'})
+      openBadge()
+      expect(dialog().textContent).toContain('newest')
+    })
+
+    it('is forgotten when the page refreshes, and listed again if it returns', () => {
+      start({})
+      windowEvents.unhandledrejection({reason: 'again'})
+      push({parts: ['content']})
+      expect(badge().hidden).toBe(true)
+      windowEvents.unhandledrejection({reason: 'again'})
+      expect(badge().textContent).toBe('1 error')
+    })
+
+    it('waits for the document while the page is being parsed', () => {
+      start({})
+      document.readyState = 'loading'
+      windowEvents.unhandledrejection({reason: 'early'})
+      expect(root()).toBeUndefined()
+      document.readyState = 'interactive'
+      windowEvents.unhandledrejection({reason: 'early'})
+      expect(badge().hidden).toBe(false)
+    })
   })
 })

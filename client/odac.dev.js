@@ -15,7 +15,8 @@
     view: 'View error',
     load: 'File could not be loaded',
     css: 'Stylesheet does not compile',
-    js: 'Script does not compile'
+    js: 'Script does not compile',
+    browser: 'Browser error'
   }
 
   const STYLE = `
@@ -70,6 +71,8 @@
   const initial = read()
   // Errors of this page and its requests, until the next update, and errors that stand until fixed.
   let passing = (initial.errors ?? []).map(report => ({report, count: 1}))
+  // Entries by the raw error, so one thrown on every frame is recognised without any work.
+  let browserErrors = new Map()
   let standing = initial.standing ?? []
   // The page itself failed, so any change on the server is a reason to load it again.
   const pageFailed = passing.length > 0
@@ -133,7 +136,7 @@
       element('header', {}, kind, previous, position, next, close),
       content
     )
-    const badge = element('button', {type: 'button', class: 'badge', hidden: '', onclick: open})
+    const badge = element('button', {type: 'button', class: 'badge', hidden: '', onclick: openUnread})
     root.append(dialog, badge)
     // Beside <body>, so AJAX navigation and scripts that rewrite the body leave it alone.
     document.documentElement.append(host)
@@ -160,6 +163,11 @@
     renderBadge()
   }
 
+  const openUnread = () => {
+    shown = list().find(({report}) => !dismissed.has(report.id))?.report.id ?? shown
+    open()
+  }
+
   const renderBadge = () => {
     const {length} = list()
     ui.badge.hidden = length === 0 || ui.dialog.open
@@ -176,12 +184,13 @@
     )
     const {report, count} = errors[index]
     shown = report.id
-    const state = [shown, count, index, errors.length].join()
+    // Outside the check below: an error in a loop only counts up, and its open stack stays open.
+    ui.kind.textContent = (KINDS[report.kind] ?? 'Error') + (count > 1 ? ` (${count} times)` : '')
+    const state = [shown, place(report), Boolean(report.code), index, errors.length].join()
     if (state === drawn) return
     drawn = state
     const hadFocus = ui.content.contains(ui.content.getRootNode().activeElement)
 
-    ui.kind.textContent = (KINDS[report.kind] ?? 'Error') + (count > 1 ? ` (${count} times)` : '')
     ui.position.textContent = errors.length > 1 ? `${index + 1} / ${errors.length}` : ''
     ui.previous.hidden = ui.next.hidden = errors.length < 2
 
@@ -205,7 +214,11 @@
   }
 
   // Brings the display in line with the errors; opens it for one the developer has not closed yet.
+  // A browser error only shows the badge: the page mostly still works, and one in a loop or in
+  // third-party code must not keep covering it.
   const update = () => {
+    // The page is still being parsed; DOMContentLoaded calls this again.
+    if (document.readyState === 'loading') return
     const errors = list()
     if (!ui) {
       if (errors.length === 0) return
@@ -217,7 +230,7 @@
       ui.dialog.close()
       return renderBadge()
     }
-    const fresh = errors.find(({report}) => !dismissed.has(report.id))
+    const fresh = errors.find(({report}) => report.kind !== 'browser' && !dismissed.has(report.id))
     if (ui.dialog.open) render()
     else if (fresh) {
       shown = fresh.report.id
@@ -239,6 +252,7 @@
     if (message.reload || message.parts) {
       if (pageFailed) return window.location.reload()
       passing = []
+      browserErrors = new Map()
       update()
     }
     if (Array.isArray(message.errors)) {
@@ -255,6 +269,213 @@
     if (message.error && isHere && isNew(message.once)) add(message.error)
     for (const {error, once} of message.held ?? []) if (isNew(once)) add(error)
   }
+
+  /*
+   * Browser errors. They are resolved here, against the source maps `odac dev` writes, and never
+   * sent to the server.
+   */
+  const MAX_BROWSER_ERRORS = 20
+  const MAX_FRAMES = 20
+  const MAX_TEXT = 4000
+  const MAX_LINE = 300
+  // Source lines shown before and after the failing one.
+  const CONTEXT = 4
+  const {origin} = window.location
+  // The page's scripts may replace fetch later, and an error inside theirs would come back here.
+  const request = window.fetch?.bind(window)
+
+  // `<url>:<line>:<column>` at the end of a stack line: `at fn (…)` in Chrome, `fn@…` in Firefox and Safari.
+  const FRAME = /^(.*?)((?:https?|file|blob|webkit-masked-url|[a-z-]+-extension):\S+?):(\d+):(\d+)\)?$/
+  const EXTENSION = /^(?:[a-z-]+-extension|webkit-masked-url):/
+
+  const limit = (text, max = MAX_TEXT) => (text.length > max ? `${text.slice(0, max)}…` : text)
+
+  // Firefox marks a frame reached through a timer or promise: `setInterval handler*fn@…`.
+  const framesOf = stack => {
+    const frames = []
+    for (const line of String(stack ?? '').split('\n')) {
+      const match = FRAME.exec(line.trim())
+      if (!match) continue
+      const fn = match[1].replace(/^at\s+/, '').replace(/^(?:async\s+|[^@*]*\*)/, '')
+      frames.push({fn: fn.replace(/\s*[(@]$/, '').trim(), url: match[2], line: Number(match[3]), column: Number(match[4])})
+      if (frames.length === MAX_FRAMES) break
+    }
+    return frames
+  }
+
+  // Anything can be thrown, including objects whose getters throw.
+  const readError = value => {
+    try {
+      if (value !== null && typeof value === 'object' && typeof value.message === 'string') {
+        const causes = []
+        for (let at = value.cause; at !== undefined && at !== null && causes.length < 5; at = at.cause)
+          causes.push(limit(typeof at.message === 'string' ? `${at.name || 'Error'}: ${at.message}` : String(at)))
+        return {name: String(value.name || 'Error'), message: limit(value.message), stack: value.stack, causes}
+      }
+      let text = typeof value === 'string' ? value : String(value)
+      if (value !== null && typeof value === 'object') text = JSON.stringify(value) ?? text
+      return {name: 'Error', message: limit(typeof value === 'string' ? text : `Thrown value: ${text}`), causes: []}
+    } catch {
+      return {name: 'Error', message: 'Unreadable thrown value', causes: []}
+    }
+  }
+
+  const DIGITS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+  // Source map mappings as segments [generated column, source, line, column] per generated line.
+  const decode = mappings => {
+    let source = 0
+    let line = 0
+    let column = 0
+    return mappings.split(';').map(text => {
+      let generated = 0
+      const segments = []
+      for (const part of text ? text.split(',') : []) {
+        const fields = []
+        let value = 0
+        let shift = 0
+        for (const char of part) {
+          const digit = DIGITS.indexOf(char)
+          value += (digit & 31) << shift
+          if (digit & 32) shift += 5
+          else {
+            fields.push(value & 1 ? -(value >>> 1) : value >>> 1)
+            value = shift = 0
+          }
+        }
+        generated += fields[0]
+        if (fields.length < 4) segments.push([generated])
+        else segments.push([generated, (source += fields[1]), (line += fields[2]), (column += fields[3])])
+      }
+      return segments
+    })
+  }
+
+  // Map paths climb from the bundle to the project root. public/ is one level the URL does not show.
+  const projectPath = (source, mapUrl) => {
+    const levels = new URL(mapUrl).pathname.split('/').length - 1
+    const steps = source.split('/')
+    let climbed = 0
+    while (climbed < levels && steps[climbed] === '..') climbed++
+    return steps.slice(climbed).join('/').replace(/^\.\//, '')
+  }
+
+  const text = async url => {
+    const response = await request(url)
+    if (!response.ok) throw new Error(`Status ${response.status}`)
+    return response.text()
+  }
+
+  const fetchScript = async url => {
+    const script = {lines: null, map: null}
+    try {
+      const content = await text(url)
+      script.lines = content.split('\n')
+      const reference = [...content.matchAll(/^\/\/[#@] sourceMappingURL=(\S+)\s*$/gm)].at(-1)?.[1]
+      if (!reference) return script
+      const inline = /^data:application\/json[^,]*;base64,(.*)$/.exec(reference)
+      const mapUrl = inline ? url : new URL(reference, url).href
+      if (new URL(mapUrl).origin !== origin) return script
+      const map = JSON.parse(inline ? new TextDecoder().decode(Uint8Array.from(atob(inline[1]), c => c.charCodeAt(0))) : await text(mapUrl))
+      script.map = {
+        names: map.sources.map(source => projectPath((map.sourceRoot ?? '') + source, mapUrl)),
+        contents: map.sourcesContent ?? [],
+        lines: decode(map.mappings)
+      }
+    } catch {
+      // No readable script or map: the compiled place is shown.
+    }
+    return script
+  }
+
+  // A changed script reloads the page, so what was read stays valid.
+  const scripts = new Map()
+  const scriptAt = url => {
+    if (!scripts.has(url)) scripts.set(url, fetchScript(url))
+    return scripts.get(url)
+  }
+
+  const isOwn = url => url.startsWith(`${origin}/`)
+  const isFramework = url => isOwn(url) && /^\/(?:_odac\/|assets\/js\/odac\.js$)/.test(new URL(url).pathname)
+  const compiled = ({url, line, column}) => ({file: isOwn(url) ? new URL(url).pathname : url, line, column})
+
+  const resolve = async frame => {
+    const {url, line, column} = frame
+    // Never a page: requesting one again would run its controller.
+    if (!request || !isOwn(url) || isFramework(url) || !/\.m?js$/.test(new URL(url).pathname)) return compiled(frame)
+    const {lines, map} = await scriptAt(url)
+    const segment = map?.lines[line - 1]?.findLast(([generated]) => generated < column)
+    if (!segment || segment.length < 4) return {...compiled(frame), source: lines}
+    const [, source, sourceLine, sourceColumn] = segment
+    return {
+      file: map.names[source],
+      line: sourceLine + 1,
+      column: sourceColumn + 1,
+      source: map.contents[source]?.split('\n'),
+      mapped: true
+    }
+  }
+
+  const codeOf = ({source, line, column}) => {
+    if (!source || line > source.length) return undefined
+    if (source.at(-1) === '') source = source.slice(0, -1)
+    const first = Math.max(1, line - CONTEXT)
+    return source.slice(first - 1, line + CONTEXT).map((content, index) => {
+      // A minified bundle is one long line: show the part that failed.
+      const from = first + index === line && content.length > MAX_LINE ? Math.max(0, column - 80) : 0
+      return {line: first + index, text: (from ? '…' : '') + limit(content.slice(from).trimEnd(), MAX_LINE)}
+    })
+  }
+
+  // Fills in the original place of an error that is already listed.
+  const locate = async (report, frames) => {
+    const places = await Promise.all(frames.map(resolve))
+    const own = places.findIndex(
+      ({file}, index) => isOwn(frames[index].url) && !isFramework(frames[index].url) && !/(?:^|\/)node_modules\//.test(file)
+    )
+    const place = places[own === -1 ? 0 : own]
+    Object.assign(report, {file: place.file, line: place.line, column: place.column, code: codeOf(place)})
+    report.stack = places.map(({file, line, column}, index) => {
+      const at = `${file}:${line}:${column}`
+      return frames[index].fn ? `${frames[index].fn} (${at})` : at
+    })
+    update()
+  }
+
+  const caught = (value, event = {}) => {
+    const {name, message, stack, causes} = readError(value)
+    const key = [name, message, stack ?? '', event.filename, event.lineno].join('\n')
+    const known = browserErrors.get(key)
+    if (known) {
+      known.count++
+      return update()
+    }
+    if (browserErrors.size >= MAX_BROWSER_ERRORS) return
+
+    let frames = framesOf(stack)
+    // A script that does not parse has no stack; the event names the place.
+    if (frames.length === 0 && event.filename) frames = [{fn: '', url: event.filename, line: event.lineno || 1, column: event.colno || 1}]
+    if (frames.length > 0) {
+      const [{url}] = frames
+      if (EXTENSION.test(url) || url.startsWith(`${origin}/_odac/`)) return
+      if (!frames.some(frame => isOwn(frame.url))) return
+    }
+    const report = {id: `browser:${key}`, kind: 'browser', name, message, causes, stack: []}
+    if (frames.length > 0) Object.assign(report, compiled(frames.find(frame => isOwn(frame.url))))
+    const entry = {report, count: 1}
+    browserErrors.set(key, entry)
+    passing.push(entry)
+    update()
+    if (frames.length > 0) locate(report, frames).catch(() => {})
+  }
+
+  window.addEventListener('error', event => {
+    const hasError = event.error !== undefined && event.error !== null
+    // A script of another origin says only "Script error."; notices such as ResizeObserver's carry no error either.
+    if (!hasError && (!event.filename || /^(?:Script error|ResizeObserver loop)/.test(event.message))) return
+    caught(hasError ? event.error : String(event.message).replace(/^Uncaught /, ''), event)
+  })
+  window.addEventListener('unhandledrejection', event => caught(event.reason))
 
   // Pages with odac.js get the messages of its stream. Others, such as a bare error page, listen
   // on their own; a failed page also loads again when the server is back after a restart.
