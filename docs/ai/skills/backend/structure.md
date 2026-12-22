@@ -78,3 +78,9 @@ module.exports = User;
 -   Requests on the socket are trusted proxy traffic, so `Odac.Request.ip` and `Odac.Request.ssl` are the visitor's values exactly as over TCP. Use them; do not read `req.socket.remoteAddress`, which is empty on a unix socket.
 -   The server also sets `ODAC_PROXY_KEY`, the secret the proxy signs `X-Odac-Connection-*` with. Never log it, copy it into config or set it yourself.
 -   The server also sets `ODAC_APP=true`. Without it (standalone, own nginx, Docker published port) and without `request.trustedProxies`, no peer is trusted and `X-Odac-Connection-*` are ignored. Behind your own proxy, list it in `trustedProxies`; never re-enable trust by setting `ODAC_APP` yourself.
+
+## Runtime: Production Memory Cache
+-   With `debug` off (`odac start`), views, components and skeletons are compiled on first use and kept in memory until restart. `.css`, `.js` and `.mjs` files under `public/` are served from a per-worker memory cache (5 MB per file, 32 MB in total, least recently used dropped first). Each request checks the file with one `stat()`, so replacing or deleting an asset needs no restart; changing a view does.
+-   Never write a route, middleware or in-memory map to cache or serve files from `public/`, and never read CSS/JS into memory yourself. There is no option to set.
+-   Never compress responses in the app (`zlib`, a `Content-Encoding` header, pre-built `.gz`/`.br` files). The ODAC Proxy compresses, and it does not cache a response that already carries `Content-Encoding`. Behind another proxy, enable compression there.
+-   Files in `public/` are served unmodified. Put styles and scripts that should be minified in `view/css/` and `view/js/`; `odac build` writes the minified output to `public/assets/`.

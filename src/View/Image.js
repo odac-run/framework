@@ -401,7 +401,8 @@ class Image {
   /**
    * Returns the source file's mtime, or null when it does not exist.
    * Why: production avoids a stat() per render but re-checks every MTIME_TTL, so a replaced
-   * image is picked up without a restart (static files are never cached at all). The cache is
+   * image is picked up without a restart (public CSS and JS are checked on every request, see
+   * Route/AssetCache.js; images are streamed from disk). The cache is
    * bounded like the variant index, since url() may be called with arbitrary sources.
    */
   static async #sourceMtime(src, sourcePath) {

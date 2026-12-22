@@ -94,4 +94,5 @@ Odac.Route.authWs('/game/{roomId}', 'Game@join');
 -   **Static First**: Prefer exact URL matches over parametric ones where possible (faster).
 -   **Controller Isolation**: Place error controllers in `controller/errors/` for better organization.
 -   **Parametric Safety**: Do not use too many nested dynamic segments in a single route.
+-   **No Routes for Assets**: Files in `public/` are served without a route, and production keeps CSS and JS in memory (see the structure skill). Do not write a controller to serve, cache or compress them.
 -   **Throttle Expensive Endpoints**: Put `rateLimit` on public form targets, search, exports and uploads. Login is already brute-force protected by the framework.

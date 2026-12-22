@@ -16,7 +16,7 @@ The framework adopts a "Convention over Configuration" approach:
     *   The output is saved to `public/assets/css/app.css`.
 
 3.  **Serving (`npm start`)**:
-    *   The compiled CSS file is served statically. No background processes, no overhead.
+    *   The compiled CSS file is served from memory. No background processes, no overhead.
 
 ## Customizing CSS
 

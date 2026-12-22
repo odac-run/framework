@@ -77,6 +77,7 @@ npx odac start
 - Sets `NODE_ENV=production`.
 - Starts the Node.js server.
 - **No Overhead:** Does not run Tailwind watchers or dev tools. Simplicity and performance focused.
+- **Served From Memory:** Views, components and skeletons are compiled on first use and kept in memory; restart the app to pick up a changed one. The CSS and JS in `public/` are served from memory too, and a changed file is picked up without a restart (see [Serving `public/`](../02-structure/01-typical-project-layout.md#serving-public)).
 
 ### Package.json Scripts
 
@@ -108,6 +109,7 @@ On an ODAC server, the ODAC Proxy forwards visitors to your app. For apps on a b
 
 When `ODAC_PROXY_SOCKET` is set, the framework listens on that path as well as on the TCP port, with the same routes, middleware and WebSocket handling. Nothing in your app changes. The proxy prefers the socket because it skips the TCP stack between proxy and app.
 
+- **Compression is the proxy's job.** The ODAC Proxy compresses responses (zstd, Brotli or gzip) and keeps popular assets in its own memory cache. The app sends CSS and JS uncompressed on purpose: the proxy does not cache a response that already has a `Content-Encoding`. Behind another proxy, or with none, enable compression there.
 - **TCP stays the fallback.** The TCP port is always opened. If the socket cannot be created (bad path, read-only directory, another process already serving it), the error is logged and the app keeps serving on TCP; the proxy falls back to TCP for any request it cannot send over the socket.
 - **You can see it.** When the socket is up on an ODAC server, the app prints `⚡ Turbo Mode ODAC Proxy → unix socket, TCP stack bypassed.` once at startup. No banner means the app is serving TCP only.
 - **Stale files are handled.** A restarted container keeps the old socket file. The primary process removes it before the workers start, but only if nothing is listening on it. A symlink at the path is removed as a link and never followed; any other kind of file is left alone and the app serves TCP only.

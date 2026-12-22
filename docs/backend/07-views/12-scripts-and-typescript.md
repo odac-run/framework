@@ -16,7 +16,7 @@ The framework uses [esbuild](https://esbuild.github.io/) under the hood for blaz
     *   Output goes to `public/assets/js/{name}.js`.
 
 3.  **Serving (`npm start`)**:
-    *   The compiled JS files are served statically. No runtime overhead.
+    *   The compiled JS files are served from memory. No runtime overhead.
 
 ## Quick Start
 

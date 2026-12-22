@@ -59,6 +59,8 @@ project/
 
 - Files are revalidated on every visit (`Cache-Control: public, max-age=0, must-revalidate` with `ETag` and `Last-Modified`), so an unchanged file costs a `304` and a deploy reaches returning visitors immediately.
 - Add a `v` query parameter to cache a URL for a year: `<link href="/assets/css/app.css?v=2026-11-12">`. Change the value whenever the file changes.
+- In production, `.css`, `.js` and `.mjs` files are served from memory. Each request checks the file once, so a changed file is served on the next request and a deleted one answers `404`, without a restart. Each worker process holds up to 32 MB and drops the least recently used file first; files over 5 MB, files changed within the last 2 seconds and all other file types are read from disk.
+- Files are served exactly as they are in `public/`. `odac build` minifies what comes from `view/css/` and `view/js/`; put a stylesheet or script there if you want it minified.
 - Byte ranges (`Range: bytes=…`) are supported for video and audio seeking.
 - Dotfiles and dot-directories (`.env`, `.git/`) are never served; `.well-known/` is the exception.
 - Files with an unknown extension are sent as `application/octet-stream`.
