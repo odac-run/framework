@@ -540,13 +540,12 @@ class WriteBuffer {
   }
 
   /**
-   * Inserts each queue's rows and stores the outcome.
-   * Why: the rows being inserted stay at the head of their queue, under a claim, until one atomic
-   * lsettle() removes them together with re-queuing the failed rows and adding the dead letters.
-   * A flusher that crashes, or an Ipc call that fails, at any point therefore leaves every row in
-   * the queue (and in checkpoints, which read the queue), never only in a process's memory; the
-   * next flush takes the claim over. A crash after rows were inserted but before the settle
-   * inserts them again: delivery is at-least-once.
+   * Flushes every queue, each up to the rows it held when its turn came.
+   * Why: a claim left by an outage or a crashed flusher covers only the rows queued before it, so
+   * settling it leaves the rows queued since. They are flushed in a second pass, or close() would
+   * leave them behind. One extra pass at most, and none for rows that arrive during the flush, so
+   * steady writes to one queue cannot hold back the others. No extra pass either when rows were
+   * re-queued: it would use up a second attempt of theirs in the same cycle.
    */
   async _flushQueues(filterConnection, filterTable, guard = {lost: false}) {
     const queueKeys = await Odac.Ipc.smembers('wb:idx:queues')
@@ -561,77 +560,88 @@ class WriteBuffer {
       const knex = this._connections[connection]
       if (!knex) continue
 
-      const listKey = `wb:q:${queueKey}`
-      const claimKey = `wb:qc:${queueKey}`
-      const owner = nanoid(21)
-      const items = (await Odac.Ipc.lclaim(listKey, claimKey, owner)).map(item => this._unwrapQueued(item))
-      if (items.length === 0) {
-        await this._unindexQueue(queueKey)
-        continue
-      }
-
-      let failed
-      try {
-        failed = await this._insertItems(knex, table, items)
-      } catch (err) {
-        // Not even row-by-row inserts could run: keep everything for the next cycle.
-        failed = items.map(item => ({item, error: err}))
-      }
-
-      // Every row failing while the database answers points at the rows; otherwise it is an
-      // outage, which must not use up the rows' attempts.
-      const rowsAtFault = failed.length > 0 && (failed.length < items.length || (await this._reachable(knex)))
-      if (failed.length > 0 && !rowsAtFault) {
-        // An outage leaves every claimed row unchanged at the head of the queue: settling would
-        // only remove and append them again (the whole queue in one call, every flush, out of
-        // order). The claim stays; the next flush takes it over and retries the same rows.
-        console.error(
-          `\x1b[31m[WriteBuffer]\x1b[0m Queue flush failed for ${table} (${items.length} row(s) kept):`,
-          failed[0].error?.message
-        )
-        continue
-      }
-      const retry = []
-      const dead = []
-      for (const {item, error} of failed) {
-        const attempts = rowsAtFault ? item.attempts + 1 : item.attempts
-        if (attempts >= this._config.maxInsertAttempts) dead.push({row: item.row, error: String(error?.message ?? error), at: Date.now()})
-        else retry.push({[ATTEMPTS]: attempts, row: item.row})
-      }
-
-      const letters = this._capDeadLetters(dead)
-      // Indexed before the letters exist: a stale index entry is harmless, letters outside the
-      // index would be left out of checkpoints.
-      if (letters.length > 0) await Odac.Ipc.sadd('wb:idx:dlq', queueKey)
-      const settled = await Odac.Ipc.lsettle(listKey, claimKey, owner, {[listKey]: retry, [`wb:dlq:${queueKey}`]: letters})
-      if (!settled) {
-        console.error(
-          `\x1b[31m[WriteBuffer]\x1b[0m Queue claim for ${table} was taken over by another flush; its outcome is left to that flush.`
-        )
-        continue
-      }
-      // Indexed again now that the letters exist: a clearDeadLetters() that ran between the add
-      // above and the settle found the list empty and unindexed it.
-      if (letters.length > 0) await Odac.Ipc.sadd('wb:idx:dlq', queueKey)
-
-      if (dead.length > 0) {
-        await this._trimDeadLetters(queueKey, dead.length - letters.length)
-        console.error(
-          `\x1b[31m[WriteBuffer]\x1b[0m ${dead.length} row(s) for ${table} failed ${this._config.maxInsertAttempts} times and were moved to the dead-letter list (wb:dlq:${queueKey}). Last error: ${dead[dead.length - 1].error}`
-        )
-      }
-      if (retry.length > 0) {
-        console.error(
-          `\x1b[31m[WriteBuffer]\x1b[0m Queue flush failed for ${table} (${retry.length} row(s) kept):`,
-          failed[0].error?.message
-        )
-      } else {
-        await this._unindexQueue(queueKey)
-      }
-      // The checkpoint still holds the inserted rows (it would replay them) and not rows queued
-      // since; rewritten from the queue as it is now.
-      await this._rewriteQueueCheckpoint(queueKey)
+      const queued = await Odac.Ipc.llen(`wb:q:${queueKey}`)
+      const flushed = await this._flushClaim(knex, table, queueKey)
+      if (flushed > 0 && flushed < queued && !guard.lost) await this._flushClaim(knex, table, queueKey)
     }
+  }
+
+  /**
+   * Inserts the rows of one queue's claim and stores the outcome.
+   * Why: the rows being inserted stay at the head of their queue, under a claim, until one atomic
+   * lsettle() removes them together with re-queuing the failed rows and adding the dead letters.
+   * A flusher that crashes, or an Ipc call that fails, at any point therefore leaves every row in
+   * the queue (and in checkpoints, which read the queue), never only in a process's memory; the
+   * next flush takes the claim over. A crash after rows were inserted but before the settle
+   * inserts them again: delivery is at-least-once.
+   * @returns {Promise<number>} Rows the claim covered when all of them left the queue, else 0.
+   */
+  async _flushClaim(knex, table, queueKey) {
+    const listKey = `wb:q:${queueKey}`
+    const claimKey = `wb:qc:${queueKey}`
+    const owner = nanoid(21)
+    const items = (await Odac.Ipc.lclaim(listKey, claimKey, owner)).map(item => this._unwrapQueued(item))
+    if (items.length === 0) {
+      await this._unindexQueue(queueKey)
+      return 0
+    }
+
+    let failed
+    try {
+      failed = await this._insertItems(knex, table, items)
+    } catch (err) {
+      // Not even row-by-row inserts could run: keep everything for the next cycle.
+      failed = items.map(item => ({item, error: err}))
+    }
+
+    // Every row failing while the database answers points at the rows; otherwise it is an
+    // outage, which must not use up the rows' attempts.
+    const rowsAtFault = failed.length > 0 && (failed.length < items.length || (await this._reachable(knex)))
+    if (failed.length > 0 && !rowsAtFault) {
+      // An outage leaves every claimed row unchanged at the head of the queue: settling would
+      // only remove and append them again (the whole queue in one call, every flush, out of
+      // order). The claim stays; the next flush takes it over and retries the same rows.
+      console.error(`\x1b[31m[WriteBuffer]\x1b[0m Queue flush failed for ${table} (${items.length} row(s) kept):`, failed[0].error?.message)
+      return 0
+    }
+    const retry = []
+    const dead = []
+    for (const {item, error} of failed) {
+      const attempts = rowsAtFault ? item.attempts + 1 : item.attempts
+      if (attempts >= this._config.maxInsertAttempts) dead.push({row: item.row, error: String(error?.message ?? error), at: Date.now()})
+      else retry.push({[ATTEMPTS]: attempts, row: item.row})
+    }
+
+    const letters = this._capDeadLetters(dead)
+    // Indexed before the letters exist: a stale index entry is harmless, letters outside the
+    // index would be left out of checkpoints.
+    if (letters.length > 0) await Odac.Ipc.sadd('wb:idx:dlq', queueKey)
+    const settled = await Odac.Ipc.lsettle(listKey, claimKey, owner, {[listKey]: retry, [`wb:dlq:${queueKey}`]: letters})
+    if (!settled) {
+      console.error(
+        `\x1b[31m[WriteBuffer]\x1b[0m Queue claim for ${table} was taken over by another flush; its outcome is left to that flush.`
+      )
+      return 0
+    }
+    // Indexed again now that the letters exist: a clearDeadLetters() that ran between the add
+    // above and the settle found the list empty and unindexed it.
+    if (letters.length > 0) await Odac.Ipc.sadd('wb:idx:dlq', queueKey)
+
+    if (dead.length > 0) {
+      await this._trimDeadLetters(queueKey, dead.length - letters.length)
+      console.error(
+        `\x1b[31m[WriteBuffer]\x1b[0m ${dead.length} row(s) for ${table} failed ${this._config.maxInsertAttempts} times and were moved to the dead-letter list (wb:dlq:${queueKey}). Last error: ${dead[dead.length - 1].error}`
+      )
+    }
+    if (retry.length > 0) {
+      console.error(`\x1b[31m[WriteBuffer]\x1b[0m Queue flush failed for ${table} (${retry.length} row(s) kept):`, failed[0].error?.message)
+    } else {
+      await this._unindexQueue(queueKey)
+    }
+    // The checkpoint still holds the inserted rows (it would replay them) and not rows queued
+    // since; rewritten from the queue as it is now.
+    await this._rewriteQueueCheckpoint(queueKey)
+    return retry.length > 0 ? 0 : items.length
   }
 
   // Unindexes an empty queue. A row pushed meanwhile whose own index add ran before srem is

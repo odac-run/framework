@@ -105,6 +105,54 @@ describe('WriteBuffer - queue claim', () => {
     expect(await Ipc.llen(QUEUE)).toBe(2)
   })
 
+  it('flushes the rows queued behind an older claim in the same flush', async () => {
+    await WriteBuffer.insert('default', 'events', [{type: 'a'}, {type: 'b'}])
+    await Ipc.lclaim(QUEUE, CLAIM, 'crashed-flusher')
+    await WriteBuffer.insert('default', 'events', [{type: 'c'}, {type: 'd'}])
+
+    await WriteBuffer.flush()
+
+    expect(await types()).toEqual(['a', 'b', 'c', 'd'])
+    expect(await Ipc.llen(QUEUE)).toBe(0)
+    expect(await Ipc.smembers('wb:idx:queues')).not.toContain('default:events')
+    expect(storageData.has(QUEUE)).toBe(false)
+  })
+
+  it('makes at most one extra pass while rows keep arriving', async () => {
+    await WriteBuffer.insert('default', 'events', {type: 'a'})
+    await Ipc.lclaim(QUEUE, CLAIM, 'crashed-flusher')
+    await WriteBuffer.insert('default', 'events', {type: 'b'})
+    const insertItems = WriteBuffer._insertItems.bind(WriteBuffer)
+    const inserting = jest.spyOn(WriteBuffer, '_insertItems').mockImplementation(async (...args) => {
+      await Ipc.rpush(QUEUE, {type: 'new'})
+      return insertItems(...args)
+    })
+
+    await WriteBuffer.flush()
+
+    expect(inserting).toHaveBeenCalledTimes(2)
+    expect(await types()).toEqual(['a', 'b', 'new'])
+    expect(await Ipc.lrange(QUEUE, 0, -1)).toEqual([{type: 'new'}])
+    expect(await Ipc.smembers('wb:idx:queues')).toContain('default:events')
+  })
+
+  it('stops before the extra pass when the flush lock was lost', async () => {
+    await WriteBuffer.insert('default', 'events', {type: 'a'})
+    await Ipc.lclaim(QUEUE, CLAIM, 'crashed-flusher')
+    await WriteBuffer.insert('default', 'events', {type: 'b'})
+    const guard = {lost: false}
+    const insertItems = WriteBuffer._insertItems.bind(WriteBuffer)
+    jest.spyOn(WriteBuffer, '_insertItems').mockImplementation(async (...args) => {
+      guard.lost = true
+      return insertItems(...args)
+    })
+
+    await WriteBuffer._flushQueues(undefined, undefined, guard)
+
+    expect(await types()).toEqual(['a'])
+    expect(await Ipc.lrange(QUEUE, 0, -1)).toEqual([{type: 'b'}])
+  })
+
   it('leaves the outcome to the flush that took its claim over', async () => {
     await WriteBuffer.insert('default', 'events', {type: null})
     const insertItems = WriteBuffer._insertItems.bind(WriteBuffer)

@@ -226,9 +226,7 @@ describe('WriteBuffer - poison rows', () => {
 
     WriteBuffer._insertItems.mockRestore()
     WriteBuffer._reachable.mockResolvedValue(true)
-    // The first flush settles the claim taken during the outage, the next one the rows behind it.
-    await WriteBuffer.flush()
-    expect((await db('events').select('type').orderBy('id')).map(r => r.type)).toEqual(['a', 'b', 'c'])
+    // One flush settles the claim taken during the outage and then the rows queued behind it.
     await WriteBuffer.flush()
 
     expect((await db('events').select('type').orderBy('id')).map(r => r.type)).toEqual(['a', 'b', 'c', 'd'])

@@ -183,7 +183,7 @@ Add a `buffer` section to your `odac.json`:
 
 ### Rejected rows
 
-If a batch insert fails, ODAC retries its rows one by one so a single bad row (constraint violation, wrong type) does not hold back the rest. A row that keeps failing is moved to a dead-letter list instead of blocking the queue; read it with `await Odac.DB.posts.buffer.deadLetters()`. While the database is unreachable, rows are kept and their attempts are not counted.
+If a batch insert fails, ODAC retries its rows one by one so a single bad row (constraint violation, wrong type) does not hold back the rest. A row that keeps failing is moved to a dead-letter list instead of blocking the queue; read it with `await Odac.DB.posts.buffer.deadLetters()`. While the database is unreachable, rows are kept and their attempts are not counted. The first flush after it is back writes the rows queued before and during the outage; if it rejects one of the earlier rows, the rows queued during the outage follow in the next flush.
 
 The list keeps the newest `maxDeadLetters` rows per table, so input that keeps breaking a constraint cannot grow memory and checkpoints without limit. Once you have handled the rows (replayed, fixed at the source, or logged), remove them with `clearDeadLetters()`, which returns what it removed:
 
