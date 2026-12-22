@@ -28,7 +28,8 @@ function decodeParam(segment) {
  * Compiles a route path into the checks match() runs.
  * A segment is a parameter when it ends in `{name}` and holds no other brace; text before the
  * brace is a literal prefix the raw segment must start with (`/@{org}` matches `/@acme`, not
- * `/acme`). Any other segment is static and must be equal.
+ * `/acme`). Any other segment, a nameless `{}` included, is static and must be equal. A path
+ * whose `paramMap` is empty only matches itself, so routers leave it to their exact lookup.
  * @param {string} path Route path, e.g. `/@{org}/{project}/settings`.
  * @returns {{count: number, paramMap: Array<{index: number, name: string, prefix: string}>,
  *   staticChecks: Array<{index: number, value: string}>, rank: number[]}} `count` is the number
@@ -42,7 +43,8 @@ function compile(path) {
   for (let i = 0; i < segments.length; i++) {
     const segment = segments[i]
     const open = segment.indexOf('{')
-    if (open !== -1 && segment.indexOf('}') === segment.length - 1 && segment.indexOf('{', open + 1) === -1) {
+    const close = segment.length - 1
+    if (open !== -1 && close > open + 1 && segment.indexOf('}') === close && segment.indexOf('{', open + 1) === -1) {
       const prefix = segment.slice(0, open)
       paramMap.push({index: i, name: segment.slice(open + 1, -1), prefix})
       rank.push(prefix ? 1 : 0)

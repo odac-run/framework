@@ -23,6 +23,18 @@ describe('Route WebSocket methods', () => {
     }).not.toThrow()
   })
 
+  it('serves a socket path whose braces are not a parameter only under its literal URL', () => {
+    const server = route.wsServer
+    server.route('/{id}.json', jest.fn())
+    server.route('/{}', jest.fn())
+    expect(server.getRoute('/{id}.json')).toBeTruthy()
+    expect(server.getRoute('/{}')).toBeTruthy()
+    expect(server.getRoute('/7.json')).toBeNull()
+
+    server.route('/{room}', jest.fn())
+    expect(server.getRoute('/7.json').params).toEqual({room: '7.json'})
+  })
+
   it('registers a socket under the route file being loaded', () => {
     global.Odac = {Route: {buff: 'api'}}
     route.ws('/live', jest.fn(), {token: false})

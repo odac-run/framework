@@ -679,6 +679,7 @@ class WebSocketServer {
     for (const config of this.#routes.values()) {
       if (!config.path.includes('{')) continue
       const compiled = RoutePattern.compile(config.path)
+      if (compiled.paramMap.length === 0) continue
       let bySite = index.get(config.site)
       if (!bySite) index.set(config.site, (bySite = new Map()))
       let bucket = bySite.get(compiled.count)

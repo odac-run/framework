@@ -466,6 +466,7 @@ class Route {
           if (!routeObj) continue
 
           const compiled = RoutePattern.compile(key)
+          if (compiled.paramMap.length === 0) continue
           let bucket = methodMap.get(compiled.count)
           if (!bucket) {
             bucket = []

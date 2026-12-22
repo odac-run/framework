@@ -20,7 +20,7 @@ Routes are defined in the `route/` directory. ODAC uses a two-phase routing stra
     -   `Odac.Route.ws(url, controller)`: Bidirectional and persistent WebSocket connections.
     -   `Odac.Route.authWs(url, controller)`: Authenticated WebSocket connections.
 2.  **Parameters**: Use `{id}` syntax for dynamic segments. Accessed via `Odac.request('id')`. Values arrive percent-decoded (`%2F` becomes `/` inside the value), so validate them before file-system use.
-    -   A segment may carry a literal prefix before the parameter: `/@{org}/settings` matches `/@acme/settings` with `org = 'acme'`, never `/acme/settings` or `/@/settings`. One parameter per segment, at its end.
+    -   A segment may carry a literal prefix before the parameter: `/@{org}/settings` matches `/@acme/settings` with `org = 'acme'`, never `/acme/settings` or `/@/settings`. One parameter per segment, at its end; it needs a name (`/{}` is plain text).
     -   Among parametric routes with the same segment count, the most specific wins whatever the declaration order: at the first segment where they differ, static beats prefixed beats bare (`/@{org}/settings` before `/{project}/settings`, `/{project}/settings` before `/{project}/{page}`). Exact routes always win first. WebSocket routes (`ws`, `authWs`) follow the same rules (prefixed segments and specificity order). A parameter never matches an empty segment.
 3.  **Middlewares**: Chain logic using `.use('name')`. Global middlewares reside in `middleware/`.
 4.  **Error Handling**: Use `Odac.Route.error(code, controller)` for custom 404/500 pages.

@@ -26,6 +26,15 @@ describe('Route pattern', () => {
     expect(compile('/{id}.json').paramMap).toEqual([])
   })
 
+  it('treats empty braces as static text, not as a parameter without a name', () => {
+    for (const path of ['/{}', '/@{}']) {
+      expect(compile(path).paramMap).toEqual([])
+      expect(match(compile(path), segments('/@acme'))).toBeNull()
+      expect(match(compile(path), segments(path))).toEqual({})
+    }
+    expect(compile('/{a}').paramMap).toEqual([{index: 1, name: 'a', prefix: ''}])
+  })
+
   it('matches a prefix as literal text, never as regular-expression syntax', () => {
     expect(match(compile('/v1.{id}'), segments('/v1.42'))).toEqual({id: '42'})
     expect(match(compile('/v1.{id}'), segments('/v1x42'))).toBeNull()

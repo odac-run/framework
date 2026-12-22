@@ -395,6 +395,24 @@ describe('Route.check()', () => {
       expect(paramHandler).not.toHaveBeenCalled()
     })
 
+    it('serves a path whose braces are not a parameter only under its literal URL', async () => {
+      const literalHandler = jest.fn().mockReturnValue({literal: true})
+      const paramHandler = jest.fn().mockReturnValue({param: true})
+      await setupParamRoute(route, '/{id}.json', literalHandler)
+      await setupParamRoute(route, '/{}', literalHandler)
+      await setupParamRoute(route, '/{page}', paramHandler)
+
+      await route.check(createMockOdac('/{id}.json'))
+      await route.check(createMockOdac('/{}'))
+      expect(literalHandler).toHaveBeenCalledTimes(2)
+      expect(paramHandler).not.toHaveBeenCalled()
+
+      const mockOdac = createMockOdac('/7.json')
+      await route.check(mockOdac)
+      expect(literalHandler).toHaveBeenCalledTimes(2)
+      expect(mockOdac.Request.data.url).toEqual({page: '7.json'})
+    })
+
     it('should prefer exact match over parametric match', async () => {
       const exactHandler = jest.fn().mockReturnValue({exact: true})
       const paramHandler = jest.fn().mockReturnValue({param: true})
