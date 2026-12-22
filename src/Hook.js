@@ -21,14 +21,19 @@ class Hook {
   /**
    * Loads new or changed hook files and drops the ones that were removed.
    * Why: runs with the route loader (startup and every hot reload cycle). A file that fails to
-   * load keeps its previous handlers, so a half-saved edit never disables a running hook.
+   * load keeps its previous handlers, so a half-saved edit never disables a running hook. It is
+   * retried every cycle, since the cause may be a module it requires, but logged only when the
+   * failure changes.
    * @param {string} [dir] Directory to scan; defaults to `<app>/hook/`.
+   * @param {(file: string, error?: Error) => (void|Promise<void>)} [notify] Told about each failed
+   *   load, and without an error once that file loads or is removed.
    */
-  static async load(dir = path.join(global.__dir || process.cwd(), 'hook')) {
+  static async load(dir = path.join(global.__dir || process.cwd(), 'hook'), notify = () => {}) {
     let files
     try {
       files = await fsPromises.readdir(dir)
     } catch {
+      for (const {path: filePath, failure} of Object.values(Hook.#modules)) if (failure) await notify(filePath)
       Hook.#modules = {}
       return
     }
@@ -51,7 +56,7 @@ class Hook {
       if (isBeingWritten(stat)) continue
       const mtime = stat.mtimeMs
       const current = Hook.#modules[name]
-      if (current && current.path === filePath && current.mtime >= mtime) continue
+      if (current && current.path === filePath && current.mtime >= mtime && !current.failure) continue
 
       if (!EVENTS[name]) {
         Hook.#modules[name] = {path: filePath, mtime, handlers: {}}
@@ -64,17 +69,27 @@ class Hook {
       try {
         delete require.cache[require.resolve(filePath)]
         Hook.#modules[name] = {path: filePath, mtime, handlers: Hook.#handlers(name, filePath, require(filePath))}
+        if (current?.failure) await notify(filePath)
       } catch (err) {
-        // Recorded so the same broken save is not retried every cycle. Without earlier
-        // handlers to keep, the file is marked failed so veto hooks it may define fail closed.
-        if (current) current.mtime = mtime
-        else Hook.#modules[name] = {path: filePath, mtime, handlers: {}, failed: true}
-        console.error(`\x1b[31m[ODAC]\x1b[0m Failed to load hook: \x1b[33m${filePath}\x1b[0m`)
-        console.error(`\x1b[31m[ODAC]\x1b[0m ${err.message}`)
+        // Without earlier handlers to keep, the file is marked failed so veto hooks it may
+        // define fail closed.
+        const failure = err?.message ?? String(err)
+        const repeated = current?.failure === failure && current.mtime === mtime
+        if (current) Object.assign(current, {mtime, failure})
+        else Hook.#modules[name] = {path: filePath, mtime, handlers: {}, failed: true, failure}
+        if (!repeated) {
+          console.error(`\x1b[31m[ODAC]\x1b[0m Failed to load hook: \x1b[33m${filePath}\x1b[0m`)
+          console.error(`\x1b[31m[ODAC]\x1b[0m ${failure}`)
+        }
+        await notify(filePath, err)
       }
     }
 
-    for (const name of Object.keys(Hook.#modules)) if (!seen.has(name)) delete Hook.#modules[name]
+    for (const [name, {path: filePath, failure}] of Object.entries(Hook.#modules)) {
+      if (seen.has(name)) continue
+      delete Hook.#modules[name]
+      if (failure) await notify(filePath)
+    }
   }
 
   static #handlers(name, filePath, exported) {

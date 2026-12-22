@@ -1,4 +1,5 @@
 const fsPromises = require('fs').promises
+const nodeCrypto = require('crypto')
 const path = require('path')
 const ErrorReport = require('./ErrorReport.js')
 
@@ -7,6 +8,10 @@ const CLIENT_URL = '/_odac/dev/overlay.js'
 // A broken build can fail in many files at once; the first ones are what the developer fixes.
 const MAX_STANDING = 50
 const MAX_PER_REQUEST = 10
+// Errors outside a request happen while no tab may be listening: a page is still loading, or the
+// worker is restarting. They are kept this long for tabs that connect meanwhile.
+const HOLD_MS = 10000
+const MAX_HELD = 10
 const NO_STORE = 'no-store, no-cache, must-revalidate, max-age=0'
 
 const SCRIPT_UNSAFE = /[<>&\u2028\u2029]/g
@@ -31,7 +36,7 @@ function isDocument(headers) {
  * form, API) keeps its response unchanged and reaches the open tab through the dev stream.
  *
  * Two kinds of errors: a *standing* one (a file that does not load or compile) stays until it is
- * resolved and is given to every tab; a *passing* one belongs to one request.
+ * resolved and is given to every tab; a *passing* one belongs to one request or one moment.
  *
  * Only constructed when src/Dev/gate.js allows it, so production has no instance at all.
  */
@@ -41,6 +46,7 @@ class ErrorOverlay {
   #version
   #standing = new Map()
   #attached = new WeakMap()
+  #held = []
 
   /**
    * @param {object} options
@@ -67,15 +73,71 @@ class ErrorOverlay {
       const method = String(Request.method ?? 'get').toUpperCase()
       const report = await this.#report.describe(error, {...context, request: `${method} ${Request.url ?? ''}`})
       if (isDocument(headers) && Request.res && !Request.res.headersSent) {
-        const attached = this.#attached.get(Request) ?? []
-        if (attached.length < MAX_PER_REQUEST && !attached.some(known => known.id === report.id)) attached.push(report)
-        this.#attached.set(Request, attached)
+        this.#attach(Request, report)
         return
       }
       this.#send({error: report, page: this.#pageOf(headers)})
     } catch (e) {
       this.#log('The error overlay could not record an error', e)
     }
+  }
+
+  /**
+   * Shows standing errors as the reason a page load failed.
+   * @param {object} Request
+   * @param {string[]} keys Keys given to report(); unknown ones are skipped.
+   * @returns {boolean} Whether any of them stands.
+   */
+  attach(Request, keys) {
+    const reports = keys.map(key => this.#standing.get(key)?.report).filter(Boolean)
+    if (isDocument(Request.req?.headers ?? {}) && Request.res && !Request.res.headersSent)
+      for (const report of reports) this.#attach(Request, report)
+    return reports.length > 0
+  }
+
+  #attach(Request, report) {
+    const attached = this.#attached.get(Request) ?? []
+    if (attached.length < MAX_PER_REQUEST && !attached.some(known => known.id === report.id)) attached.push(report)
+    this.#attached.set(Request, attached)
+  }
+
+  /**
+   * Shows an error that belongs to no request: an unhandled rejection or a WebSocket handler.
+   * Never throws or rejects: it runs inside error handling.
+   * @param {*} error
+   */
+  async announce(error) {
+    const report = await this.describe(error)
+    if (report) this.#hold({error: report, once: nodeCrypto.randomUUID(), until: Date.now() + HOLD_MS, version: this.#version()})
+  }
+
+  /**
+   * Shows the error that ended the previous worker.
+   * Why it waits for the first tab: open tabs reconnect only some time after the restart.
+   * @param {object} report From describe(), called in the worker that crashed.
+   */
+  crashed(report) {
+    this.#hold({error: report, once: nodeCrypto.randomUUID(), until: null})
+  }
+
+  /**
+   * Describes an error for another process to show. Never rejects.
+   * @returns {Promise<object|null>}
+   */
+  async describe(error) {
+    try {
+      return await this.#report.describe(error)
+    } catch (e) {
+      this.#log('The error overlay could not record an error', e)
+      return null
+    }
+  }
+
+  // `once` lets a tab that gets an error both live and in its greeting show it a single time.
+  #hold(entry) {
+    this.#held.push(entry)
+    if (this.#held.length > MAX_HELD) this.#held.shift()
+    this.#send({error: entry.error, once: entry.once})
   }
 
   /**
@@ -107,7 +169,18 @@ class ErrorOverlay {
     if (known.report) this.#send(this.message())
   }
 
-  /** The standing errors, as the message a tab receives when it connects and when they change. */
+  /** What a tab receives when it connects: the standing errors, and recent ones it may have missed. */
+  greeting() {
+    const now = Date.now()
+    // An update since then may have fixed the error. A crash is news until a tab has seen it.
+    this.#held = this.#held.filter(
+      ({until, version}) => until === null || (until > now && (version === undefined || version === this.#version()))
+    )
+    for (const entry of this.#held) entry.until ??= now + HOLD_MS
+    return {...this.message(), held: this.#held.map(({error, once}) => ({error, once}))}
+  }
+
+  /** The standing errors, as the message every tab receives when they change. */
   message() {
     return {errors: [...this.#standing.values()].map(({report}) => report).filter(Boolean)}
   }

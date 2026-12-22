@@ -44,8 +44,13 @@ const READY_STATE = {
   CLOSED: 3
 }
 
-/** Structured log line for a failing user handler; never rethrows. */
-const reportHandlerError = (event, err) =>
+/** Structured log line for a failing user handler, also shown in the browser under `odac dev`; never rethrows. */
+const reportHandlerError = (event, err) => {
+  logHandlerError(event, err)
+  global.Odac?.Route?.errorOverlay?.announce(err)
+}
+
+const logHandlerError = (event, err) =>
   console.error(JSON.stringify({level: 'ERROR', message: `WebSocket '${event}' handler failed`, error: err?.message ?? String(err)}))
 
 const isBinary = data => Buffer.isBuffer(data) || ArrayBuffer.isView(data) || data instanceof ArrayBuffer
@@ -461,7 +466,7 @@ class WebSocketClient {
     // write() buffers without limit when the peer reads slowly; a fan-out to such a client
     // would hold every message in worker memory.
     if (opcode !== OPCODE.CLOSE && this.#socket.writableLength > this.#maxBuffered) {
-      reportHandlerError('send', new Error(`client ${this.#id} too slow; ${this.#socket.writableLength} bytes queued`))
+      logHandlerError('send', new Error(`client ${this.#id} too slow; ${this.#socket.writableLength} bytes queued`))
       this.terminate()
     }
   }

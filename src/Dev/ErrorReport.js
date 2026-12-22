@@ -82,13 +82,14 @@ class ErrorReport {
    * @param {string} [context.kind] `server`, `view`, `load`, `css` or `js`.
    * @param {string} [context.request] `GET /path`, when a request failed.
    * @param {string} [context.file] Place of the failure when the error does not tell it.
+   * @param {string} [context.fallback] File to name when neither the context nor the error names one.
    * @param {number} [context.line]
    * @param {number} [context.column]
    * @returns {Promise<{id: string, kind: string, name: string, message: string, request?: string, file?: string,
    *   line?: number, column?: number, code?: Array<{line: number, text: string}>, usedIn: string[], causes: string[],
    *   stack: string[]}>}
    */
-  async describe(error, {kind = 'server', request, file, line, column} = {}) {
+  async describe(error, {kind = 'server', request, file, line, column, fallback} = {}) {
     const root = (this.#realRoot ??= await fsPromises.realpath(this.#root).catch(() => this.#root))
     const template = error?.template
     const {name, message, stack, cause} = read(template ? template.error : error)
@@ -108,6 +109,7 @@ class ErrorReport {
           usedIn.unshift(own.line ? `${own.file}:${own.line}` : own.file)
         } else place = own
       }
+      if (!place && fallback) place = {file: fallback}
     }
 
     const report = {

@@ -204,4 +204,15 @@ let offset = 0
       {has: true, failed: false, value: 'v1'}
     ])
   })
+
+  it('loads the file once the module it requires is fixed', async () => {
+    const lib = '../lib.js'
+    const {results, errors} = await run([
+      {files: [['auth.js', `module.exports = {login: require('${lib}')}`]]},
+      {files: []},
+      {files: [[lib, "module.exports = () => 'v1'"]]}
+    ])
+    expect(results.map(({has}) => has)).toEqual([false, false, true])
+    expect(errors.filter(e => e.includes('Failed to load hook'))).toHaveLength(1)
+  })
 })

@@ -10,6 +10,7 @@ const AssetCache = require('./Route/AssetCache.js')
 const Cron = require('./Route/Cron.js')
 const DevReload = require('./Route/DevReload.js')
 const Internal = require('./Route/Internal.js')
+const LoadFailures = require('./Route/LoadFailures.js')
 const Lang = require('./Lang.js')
 const Image = require('./View/Image.js')
 const Lazy = require('./View/Lazy.js')
@@ -47,10 +48,7 @@ class Route {
   #devReload = null
   #errorOverlay = null
   #reloadTimer = null
-  // Last failure of a class or middleware file, as {mtime, message}. The file is retried every
-  // cycle, since the cause may be a module it requires rather than the file itself; this
-  // record only keeps the same failure from being logged again.
-  #failedLoads = new Map()
+  #failures = new LoadFailures(() => this.#errorOverlay)
   #wsServer = new WebSocketServer()
   #configCache = {}
   #assetCache = new AssetCache()
@@ -75,7 +73,9 @@ class Route {
 
       if (!middleware) {
         console.error(`Middleware not found: ${mw}`)
-        await this.#errorOverlay?.capture(Odac, new Error(`Middleware "${mw}" not found (middleware/${mw}.js)`))
+        // When the file is there but failed to load, that failure is the one to show.
+        if (this.#errorOverlay && !this.#errorOverlay.attach(Odac.Request, [`${__dir}/middleware/${mw}.js`]))
+          await this.#errorOverlay.capture(Odac, new Error(`Middleware "${mw}" not found (middleware/${mw}.js)`))
         await Odac.Request.abort(500)
         // Return false (not abort's undefined) so #executeController's guard
         // stops the chain and the controller never runs after the 500.
@@ -360,7 +360,19 @@ class Route {
     // user first so they can call Odac.Auth.user(). Skipped when no handler
     // exists so plain asset 404s never touch the token table.
     if (Odac.Auth && this.routes[Odac.Request.route]?.error?.[404]) await Odac.Auth.check()
+    this.#explainNotFound(Odac.Request)
     return Odac.Request.abort(404)
+  }
+
+  // Under `odac dev`, a page that answers 404 because its controller or route file failed to load
+  // shows that failure. The status stays 404.
+  #explainNotFound(Request) {
+    if (!this.#errorOverlay) return
+    const path = Request.url.split('?')[0].replace(/\/$/, '')
+    // A site whose route file never loaded has no table, and its requests fall back to `www`.
+    const sites = new Set([Request.route, Request.host.split('.')[0]])
+    const routeFiles = [...sites].map(site => `${__dir}/route/${site}.js`)
+    this.#errorOverlay.attach(Request, [...this.#failures.behind(Request.route, Request.method, path), ...routeFiles])
   }
 
   /**
@@ -520,7 +532,6 @@ class Route {
       try {
         stat = await fsPromises.stat(path)
       } catch {
-        this.#failedLoads.delete(path)
         continue
       }
       const mtime = stat.mtimeMs
@@ -531,11 +542,11 @@ class Route {
       try {
         delete require.cache[require.resolve(path)]
         this.middlewares[name] = {path, mtime, handler: require(path)}
-        this.#failedLoads.delete(path)
+        this.#failures.loaded(path)
       } catch (err) {
         // A file saved mid-edit must not stop hot reload; the previous handler stays until
         // the file loads again.
-        this.#reportLoadFailure('middleware', path, mtime, err)
+        await this.#failures.failed('middleware', path, mtime, err)
       }
     }
   }
@@ -582,7 +593,7 @@ class Route {
 
   async #loadAll() {
     await this.#loadMiddlewares()
-    await Hook.load()
+    await Hook.load(undefined, (file, error) => this.#failures.show(file, error))
     await this.#loadClasses()
 
     let dir
@@ -596,9 +607,12 @@ class Route {
 
     for (const file of dir) {
       if (!file.endsWith('.js')) continue
+      const name = file.replace('.js', '')
+      await this.#failures.retry(name)
       await this.#loadRouteFile(file)
-      await this.#reloadChangedControllers(file.replace('.js', ''))
+      await this.#reloadChangedControllers(name)
     }
+    await this.#failures.sweep(() => this.#controllerFiles())
 
     Cron.init()
     this.#buildParamIndex()
@@ -607,8 +621,7 @@ class Route {
   /**
    * Loads the app's `class/` files that are new or changed.
    * Why: a class that fails to load (a half-saved edit) keeps its previous module and does not
-   * stop the classes after it or the route files; its mtime is recorded so the same broken
-   * save is not retried every cycle.
+   * stop the classes after it or the route files.
    */
   async #loadClasses() {
     const classDir = `${__dir}/class/`
@@ -628,7 +641,6 @@ class Route {
       try {
         stat = await fsPromises.stat(filePath)
       } catch {
-        this.#failedLoads.delete(filePath)
         continue
       }
       if (isBeingWritten(stat)) continue
@@ -640,9 +652,9 @@ class Route {
       try {
         delete require.cache[require.resolve(filePath)]
         Odac.Route.class[name] = {path: filePath, mtime: stat.mtimeMs, module: require(filePath)}
-        this.#failedLoads.delete(filePath)
+        this.#failures.loaded(filePath)
       } catch (err) {
-        this.#reportLoadFailure('class', filePath, stat.mtimeMs, err)
+        await this.#failures.failed('class', filePath, stat.mtimeMs, err)
       }
     }
   }
@@ -653,26 +665,14 @@ class Route {
    * because the failure may come from a module it requires that has since been added or fixed.
    */
   #needsLoad(path, loaded, mtime) {
-    return this.#failedLoads.has(path) || !(loaded?.mtime >= mtime)
-  }
-
-  /**
-   * Records a failed class or middleware load and logs it unless it repeats the last failure.
-   * Why: failed files are retried every cycle (every 5 s in debug), so logging each retry would
-   * bury the one error that matters; a new save or a different error is logged again.
-   */
-  #reportLoadFailure(kind, path, mtime, err) {
-    const last = this.#failedLoads.get(path)
-    this.#failedLoads.set(path, {mtime, message: err.message})
-    if (last?.mtime === mtime && last.message === err.message) return
-    console.error(`\x1b[31m[Odac]\x1b[0m Failed to load ${kind}: \x1b[33m${path}\x1b[0m`)
-    console.error(`\x1b[31m[Odac]\x1b[0m ${err.message}`)
+    return this.#failures.has(path) || !(loaded?.mtime >= mtime)
   }
 
   /**
    * Loads one route file when it is new or changed, then drops the routes it no longer
    * defines. If the file throws, its previous routes and cron jobs are kept so a half-saved
-   * edit does not take the site down; the next save reloads it.
+   * edit does not take the site down. It is retried every cycle, like a class: what it requires
+   * may be the broken file.
    *
    * Why the extra checks: a cycle can run while an editor is saving. A file that an atomic save
    * has just replaced may be missing for a moment, and one being written may be empty or
@@ -692,7 +692,7 @@ class Route {
       return
     }
     const mtime = stat.mtimeMs
-    if (routes2[name] && routes2[name] >= mtime) return
+    if (routes2[name] && routes2[name] >= mtime && !this.#failures.has(filePath)) return
     if (isBeingWritten(stat)) return
 
     Odac.Route.buff = name
@@ -711,8 +711,7 @@ class Route {
       this.#wsServer.restoreRoutes(previousWs)
       Cron.clear(name)
       Cron.restore(previousJobs)
-      console.error(`\x1b[31m[Odac]\x1b[0m Failed to load route file: \x1b[33m${filePath}\x1b[0m`)
-      console.error(err)
+      await this.#failures.failed('route file', filePath, mtime, err)
       await Promise.allSettled(this._pendingRouteLoads)
       this._pendingRouteLoads = []
       delete Odac.Route.buff
@@ -734,6 +733,9 @@ class Route {
       else routes2[name] = previousMtime
       return
     }
+
+    this.#failures.loaded(filePath)
+    this.#failures.dropStale(name, generation)
 
     // Drop routes of every type (page, post, put, error, ...) the file no longer defines.
     const site = this.routes[name]
@@ -764,34 +766,45 @@ class Route {
     for (const type of Object.keys(site)) {
       for (const routeObj of Object.values(site[type])) {
         if (routeObj?.type !== 'controller' || !routeObj.path) continue
+        const cStat = await fsPromises.stat(routeObj.path).catch(() => null)
+        if (!cStat || isBeingWritten(cStat)) continue
+        if (routeObj.mtime >= cStat.mtimeMs) {
+          this.#failures.restored(routeObj.path, cStat.mtimeMs)
+          continue
+        }
         try {
-          const cStat = await fsPromises.stat(routeObj.path)
-          if (routeObj.mtime >= cStat.mtimeMs || isBeingWritten(cStat)) continue
           delete require.cache[require.resolve(routeObj.path)]
           routeObj.cache = require(routeObj.path)
           routeObj.mtime = cStat.mtimeMs
+          this.#failures.loaded(routeObj.path)
         } catch (err) {
-          if (err.code !== 'ENOENT')
-            console.error(`\x1b[31m[Odac]\x1b[0m Failed to reload controller: \x1b[33m${routeObj.path}\x1b[0m`, err.message)
+          await this.#failures.failed('controller', routeObj.path, cStat.mtimeMs, err)
         }
       }
     }
   }
 
+  *#controllerFiles() {
+    for (const site of Object.values(this.routes))
+      for (const byUrl of Object.values(site))
+        for (const routeObj of Object.values(byUrl)) if (routeObj?.type === 'controller') yield routeObj.path
+  }
+
   async init() {
+    // Before the first load, so files that are broken at startup are shown too.
+    if (canShowErrors(Odac.Config)) {
+      const ErrorOverlay = require('./Dev/ErrorOverlay.js')
+      this.#errorOverlay ??= new ErrorOverlay({
+        root: __dir,
+        send: message => this.#devReload?.broadcast(message),
+        version: () => this.devVersion
+      })
+    }
     await this.#init()
     // Hot reload only in debug mode: saved files reload at once through the watcher, and the
     // 5 s poll covers file systems where fs.watch reports nothing (some network/VM mounts).
     if (Odac.Config.debug) {
-      if (canShowErrors(Odac.Config)) {
-        const ErrorOverlay = require('./Dev/ErrorOverlay.js')
-        this.#errorOverlay = new ErrorOverlay({
-          root: __dir,
-          send: message => this.#devReload?.broadcast(message),
-          version: () => this.devVersion
-        })
-      }
-      this.#devReload = new DevReload({root: __dir, reload: () => this.#init(), greet: () => this.#errorOverlay?.message() ?? null})
+      this.#devReload = new DevReload({root: __dir, reload: () => this.#init(), greet: () => this.#errorOverlay?.greeting() ?? null})
       this.#devReload.start()
       this.#reloadTimer = setInterval(() => this.#init(), 5000)
       this.#reloadTimer.unref?.()
@@ -953,6 +966,7 @@ class Route {
       param = Odac.instance(id, req, res)
       // Unknown virtual host / route table → 404, not a status-less empty 200.
       if (!this.routes[param.Request.route]) {
+        this.#explainNotFound(param.Request)
         await param.Request.abort(404)
         return param.cleanup()
       }
@@ -1101,6 +1115,10 @@ class Route {
       entry.rateLimit = rateLimit
     }
 
+    // Its stack names the line that declares the route, for a controller that turns out missing.
+    const declared = this.#errorOverlay && !isFunction ? new Error() : null
+    const declaration = {site: routeName, type, url, path, generation, retry: () => task()}
+
     const task = async () => {
       if (this.routes[routeName][type][url]) {
         this.routes[routeName][type][url].loaded = generation
@@ -1136,24 +1154,25 @@ class Route {
         this.routes[routeName][type][url].loaded = generation
         applyOptions(this.routes[routeName][type][url])
       } else {
+        let stat
         try {
-          const stat = await fsPromises.stat(path)
-          if (!this.routes[routeName][type][url]) this.routes[routeName][type][url] = {}
-          this.routes[routeName][type][url].cache = require(path)
-          this.routes[routeName][type][url].type = 'controller'
-          this.routes[routeName][type][url].mtime = stat.mtimeMs
-          this.routes[routeName][type][url].path = path
-          this.routes[routeName][type][url].loaded = generation
+          stat = await fsPromises.stat(path)
+        } catch {
+          if (typeof file !== 'string' || !file) return
+          const error = declared ?? new Error()
+          error.message = `Controller not found: ${LoadFailures.relative(path)}`
+          return this.#failures.unusable(declaration, `\x1b[31m[Odac]\x1b[0m Controller not found: \x1b[33m${path}\x1b[0m`, error)
+        }
+        try {
+          const cache = require(path)
+          this.routes[routeName][type][url] ??= {}
+          Object.assign(this.routes[routeName][type][url], {cache, type: 'controller', mtime: stat.mtimeMs, path, loaded: generation})
           applyOptions(this.routes[routeName][type][url])
+          this.#failures.loaded(path)
+          this.#failures.registered(declaration)
         } catch (err) {
-          if (file && typeof file === 'string') {
-            if (err.code === 'ENOENT') {
-              console.error(`\x1b[31m[Odac]\x1b[0m Controller not found: \x1b[33m${path}\x1b[0m`)
-            } else {
-              console.error(`\x1b[31m[Odac]\x1b[0m Failed to load controller: \x1b[33m${path}\x1b[0m`)
-              console.error(`\x1b[31m[Odac]\x1b[0m ${err.message}`)
-            }
-          }
+          this.#failures.postpone(declaration)
+          await this.#failures.failed('controller', path, stat.mtimeMs, err)
         }
       }
     }
@@ -1290,23 +1309,27 @@ class Route {
     const {token = true} = options
     const requireAuth = type === '#ws'
 
+    const site = global.Odac?.Route?.buff ?? null
+    let file = null
     if (typeof handler !== 'function') {
-      let path = `${__dir}/controller/${type.replace('#', '')}/${handler}.js`
+      file = `${__dir}/controller/${type.replace('#', '')}/${handler}.js`
       if (typeof handler === 'string' && handler.includes('.')) {
         let arr = handler.split('.')
-        path = `${__dir}/controller/${arr[0]}/${type.replace('#', '')}/${arr.slice(1).join('.')}.js`
+        file = `${__dir}/controller/${arr[0]}/${type.replace('#', '')}/${arr.slice(1).join('.')}.js`
       }
 
-      if (fs.existsSync(path)) {
-        handler = require(path)
-      } else {
-        console.error(`\x1b[31m[Odac]\x1b[0m WebSocket Controller not found: \x1b[33m${path}\x1b[0m`)
+      if (!fs.existsSync(file)) {
+        const log = `\x1b[31m[Odac]\x1b[0m WebSocket Controller not found: \x1b[33m${file}\x1b[0m`
+        this.#unusableSocket({site, type, url: path, path: file}, log, `WebSocket controller not found: ${LoadFailures.relative(file)}`)
         return
       }
+      handler = require(file)
     }
 
     if (typeof handler !== 'function') {
-      console.error(`\x1b[31m[Odac]\x1b[0m Invalid WebSocket handler (not a function).`)
+      const log = `\x1b[31m[Odac]\x1b[0m Invalid WebSocket handler (not a function).`
+      const message = `WebSocket controller does not export a function: ${LoadFailures.relative(file)}`
+      this.#unusableSocket({site, type, url: path, path: file}, log, message)
       return
     }
 
@@ -1357,6 +1380,7 @@ class Route {
 
           if (!middleware) {
             console.error(`Middleware not found: ${mw}`)
+            await this.#errorOverlay?.announce(new Error(`Middleware "${mw}" not found (middleware/${mw}.js)`))
             ws.close(4000, 'Internal error')
             return
           }
@@ -1391,9 +1415,37 @@ class Route {
 
     // Scoped to the route file being loaded (its subdomain), like HTTP routes, so a socket
     // defined for one site is not reachable through another host name.
-    const site = global.Odac?.Route?.buff ?? null
     if (site !== null && !this.routes[site]) this.routes[site] = {}
     this.#wsServer.route(path, wrappedHandler, options, site)
+  }
+
+  /**
+   * Records a socket whose controller is missing or unusable.
+   * Why the route file runs again: sockets are registered while it runs, so once the controller
+   * appears or changes, a fresh run is what registers this one.
+   */
+  #unusableSocket(declaration, log, message) {
+    const mtimeOf = () =>
+      fsPromises.stat(declaration.path).then(
+        ({mtimeMs}) => mtimeMs,
+        () => null
+      )
+    const error = new Error(message)
+    const generation = this.#loadGeneration
+    const record = async () => {
+      const mtime = await mtimeOf()
+      const retry = async () => {
+        if ((await mtimeOf()) === mtime) return
+        try {
+          delete require.cache[require.resolve(declaration.path)]
+        } catch {
+          // The controller is gone: the route file reports it as missing.
+        }
+        delete routes2[declaration.site]
+      }
+      await this.#failures.unusable({...declaration, generation, retry}, log, error)
+    }
+    this._pendingRouteLoads.push(record())
   }
 
   handleWebSocketUpgrade(req, socket, head, Odac) {

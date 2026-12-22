@@ -256,6 +256,32 @@ describe('Server.init()', () => {
       expect(process.exit).toHaveBeenCalledWith(1)
     })
 
+    it('hands the error to the primary before it exits under odac dev', async () => {
+      const report = {message: 'timer bug'}
+      global.Odac.Route.errorOverlay = {describe: jest.fn(async () => report), crashed: jest.fn(), announce: jest.fn()}
+      const {send, connected} = process
+      process.connected = true
+      process.send = jest.fn((message, done) => done())
+      try {
+        added('uncaughtException')(new Error('timer bug'))
+        await server.close.mock.calls[0][0]()
+        expect(process.send).toHaveBeenCalledWith({type: 'odac:dev-crash', report}, expect.any(Function))
+        expect(process.send.mock.invocationCallOrder[0]).toBeLessThan(process.exit.mock.invocationCallOrder[0])
+      } finally {
+        process.send = send
+        process.connected = connected
+      }
+    })
+
+    it('shows a stray rejection and the crash of the worker before it under odac dev', () => {
+      const overlay = (global.Odac.Route.errorOverlay = {announce: jest.fn(), crashed: jest.fn()})
+      const error = new Error('stray')
+      added('unhandledRejection')(error)
+      expect(overlay.announce).toHaveBeenCalledWith(error)
+      added('message')({type: 'odac:dev-crash', report: {message: 'crash'}})
+      expect(overlay.crashed).toHaveBeenCalledWith({message: 'crash'})
+    })
+
     it('does not start a second drain on a repeated exception', () => {
       added('uncaughtException')(new Error('first'))
       added('uncaughtException')(new Error('second'))
@@ -293,6 +319,22 @@ describe('Server.init()', () => {
     })
 
     const crash = (id, code = 1) => cluster.emit('exit', {id}, code, null)
+
+    it('passes the error of a crashed worker to the next one, once, only under odac dev', () => {
+      const message = {type: 'odac:dev-crash', report: {message: 'crash'}}
+      const next = {id: 2, send: jest.fn()}
+      cluster.emit('message', {id: 1}, message)
+      cluster.emit('listening', next, {})
+      expect(next.send).not.toHaveBeenCalled()
+
+      global.Odac.Route.errorOverlay = {}
+      Server.init()
+      cluster.emit('message', {id: 1}, message)
+      cluster.emit('listening', next, {})
+      cluster.emit('listening', next, {})
+      expect(next.send).toHaveBeenCalledTimes(1)
+      expect(next.send).toHaveBeenCalledWith(message, expect.any(Function))
+    })
 
     it('respawns a long-running worker immediately', () => {
       jest.advanceTimersByTime(60000)

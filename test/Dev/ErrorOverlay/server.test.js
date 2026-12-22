@@ -1,5 +1,6 @@
 const {spawn} = require('child_process')
 const fs = require('fs')
+const http = require('http')
 const net = require('net')
 const os = require('os')
 const path = require('path')
@@ -46,6 +47,45 @@ describe('Error overlay on a running server', () => {
     throw new Error('The server did not start')
   }
 
+  // Everything the dev stream sends until `done` accepts it or the time is up.
+  const listen = async (done, ms = 15000) => {
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(), ms)
+    let text = ''
+    try {
+      const res = await fetch(`${base}/_odac/dev`, {signal: abort.signal})
+      const decoder = new TextDecoder()
+      for await (const chunk of res.body) {
+        text += decoder.decode(chunk, {stream: true})
+        if (done(text)) break
+      }
+    } catch {
+      // Out of time, or the server is restarting.
+    } finally {
+      clearTimeout(timer)
+      abort.abort()
+    }
+    return text
+  }
+
+  // Opens the failing socket and waits for the server to close it.
+  const socket = () =>
+    new Promise(resolve => {
+      const headers = {
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': 'dGVzdC1rZXktMTIzNDU2Nw=='
+      }
+      const req = http.get(`${base}/live`, {headers})
+      req.on('upgrade', (res, connection) => {
+        connection.on('end', () => connection.end())
+        connection.on('close', resolve)
+        connection.resume()
+      })
+      req.on('error', resolve)
+    })
+
   // The complete answer, status line and headers included.
   const get = async (url, headers) => {
     const res = await fetch(base + url, {headers})
@@ -66,8 +106,16 @@ describe('Error overlay on a running server', () => {
   Odac.Route.page('/boom', () => { throw new Error('${SECRET}') })
   Odac.Route.get('/api', () => { throw new Error('${SECRET}') }, {token: false})
   Odac.Route.use('nope').page('/middleware', () => 1)
+  Odac.Route.page('/broken/{id}', 'broken')
+  Odac.Route.page('/missing', 'missing')
+  Odac.Route.get('/reject', () => { Promise.reject(new Error('${SECRET}')); return 'sent' }, {token: false})
+  Odac.Route.get('/crash', () => { setTimeout(() => { throw new Error('${SECRET}') }, 50); return 'sent' }, {token: false})
+  Odac.Route.ws('/live', () => { throw new Error('${SECRET}') }, {token: false})
 }`
     )
+    write('controller/page/broken.js', `throw new Error('${SECRET}')`)
+    // A site whose route file never loaded has no route table at all.
+    write('route/shop.js', `throw new Error('${SECRET}')`)
   })
 
   afterEach(async () => {
@@ -101,6 +149,49 @@ describe('Error overlay on a running server', () => {
     expect(api.text).not.toContain(SECRET)
   }, 60000)
 
+  it('shows why a page is missing and errors outside a request', async () => {
+    await start({ODAC_DEV: '1'})
+
+    const broken = await get('/broken/7', PAGE)
+    expect(broken.status).toBe(404)
+    expect(broken.text).toContain('"file":"controller/page/broken.js","line":1')
+
+    const missing = await get('/missing', PAGE)
+    expect(missing.status).toBe(404)
+    expect(missing.text).toContain('Controller not found: controller/page/missing.js')
+
+    const unknown = await get('/unknown', PAGE)
+    expect(unknown).toMatchObject({status: 404, text: expect.not.stringContaining(SECRET)})
+
+    // Each arrives in the greeting, or live when it was still being described at that moment.
+    const shown = count => listen(text => text.split('"once"').length > count)
+    await get('/reject')
+    expect(await shown(1)).toContain(SECRET)
+    await socket()
+    expect((await shown(2)).split('"once"')).toHaveLength(3)
+  }, 60000)
+
+  it('shows the error that crashed a worker once the next one runs', async () => {
+    await start({ODAC_DEV: '1'})
+    await get('/crash')
+    await new Promise(resolve => setTimeout(resolve, 500))
+    let text = ''
+    for (let i = 0; i < 100 && !text.includes('"once"'); i++) {
+      text = await listen(text => text.includes('"once"'), 1000)
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    expect(text.split('"once"')).toHaveLength(2)
+    expect(text).toContain(SECRET)
+  }, 60000)
+
+  it('explains the 404 of a site whose only route file is broken at startup', async () => {
+    write('route/www.js', `const a = 1\nmodule.exports = (`)
+    await start({ODAC_DEV: '1'})
+    const page = await get('/', PAGE)
+    expect(page.status).toBe(404)
+    expect(page.text).toContain('"file":"route/www.js","line":2')
+  }, 60000)
+
   it.each([
     ['NODE_ENV=production, debug on and ODAC_DEV left over', {NODE_ENV: 'production', ODAC_DEV: '1'}],
     ['a plain node index.js', {}]
@@ -115,13 +206,24 @@ describe('Error overlay on a running server', () => {
           ['/boom', 500],
           ['/api', 500],
           ['/middleware', 500],
+          ['/broken/7', 404],
+          ['/missing', 404],
           ['/_odac/dev/overlay.js', 404]
         ]) {
           const answer = await get(url, headers)
           expect([url, answer.status]).toEqual([url, status])
-          for (const trace of [SECRET, root, FRAMEWORK, 'overlay', 'www.js', 'nope']) expect(answer.text).not.toContain(trace)
+          for (const trace of [SECRET, 'broken.js', 'missing.js', root, FRAMEWORK, 'overlay', 'www.js', 'nope'])
+            expect(answer.text).not.toContain(trace)
         }
       }
+      // debug: true opens the change stream even here; errors must not travel on it.
+      const listening = listen(() => false, 2000)
+      await new Promise(resolve => setTimeout(resolve, 500))
+      expect((await get('/reject')).status).toBe(200)
+      await socket()
+      write('controller/page/broken.js', `module.exports = ('${SECRET}'`)
+      const stream = await listening
+      for (const trace of [SECRET, 'broken.js', 'errors', 'held']) expect(stream).not.toContain(trace)
     },
     60000
   )

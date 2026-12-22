@@ -261,4 +261,66 @@ describe('ODAC error overlay', () => {
     sources[1].onopen()
     expect(reload).toHaveBeenCalledTimes(1)
   })
+
+  describe('errors outside a request', () => {
+    const storage = blocked => {
+      const items = {}
+      global.sessionStorage = {
+        getItem: key => {
+          if (blocked) throw new Error('blocked')
+          return items[key] ?? null
+        },
+        setItem: (key, value) => (items[key] = value)
+      }
+    }
+
+    beforeEach(() => jest.useFakeTimers())
+    afterEach(() => delete global.sessionStorage)
+
+    it('shows one that comes live and in the greeting a single time per tab', () => {
+      storage(false)
+      start({})
+      push({error: report('a'), once: '1'})
+      push({errors: [], held: [{error: report('a'), once: '1'}]})
+      expect(dialog().textContent).not.toContain('times')
+      jest.advanceTimersByTime(3000)
+
+      start({})
+      push({errors: [], held: [{error: report('a'), once: '1'}]})
+      expect(documentElement.children).toHaveLength(0)
+    })
+
+    it('shows it on the next page when this one was being replaced', () => {
+      storage(false)
+      start({})
+      push({error: report('a'), once: '1'})
+      jest.clearAllTimers()
+      start({})
+      push({errors: [], held: [{error: report('a'), once: '1'}]})
+      expect(dialog().open).toBe(true)
+    })
+
+    it('works where storage is blocked', () => {
+      storage(true)
+      start({})
+      push({error: report('a'), once: '1'})
+      expect(() => jest.advanceTimersByTime(3000)).not.toThrow()
+      expect(dialog().open).toBe(true)
+    })
+  })
+
+  it('lists a standing error that failed the page once', () => {
+    start({errors: [report('a')], standing: [report('a')]})
+    expect(dialog().textContent).not.toContain('1 / 2')
+  })
+
+  it('turns to a file that broke while another error is open, and stays there on repeats', () => {
+    start({standing: [report('a')]})
+    push({errors: [report('a'), report('b')]})
+    expect(dialog().querySelector('h1').textContent).toContain('message b')
+    push({errors: [report('a'), report('b')]})
+    expect(dialog().querySelector('h1').textContent).toContain('message b')
+    push({errors: [report('a')]})
+    expect(dialog().querySelector('h1').textContent).toContain('message a')
+  })
 })

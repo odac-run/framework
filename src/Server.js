@@ -48,6 +48,20 @@ function logUnhandledRejection(reason) {
   console.error(JSON.stringify({level: 'ERROR', message: 'Unhandled promise rejection', pid: process.pid, ...describeError(reason)}))
 }
 
+// Message that carries the error of a crashed worker to the primary and on to its replacement.
+const CRASH_MESSAGE = 'odac:dev-crash'
+
+/**
+ * Hands the error that ends this worker to the primary.
+ * Why: under `odac dev` the browser shows it, but this worker is about to close every connection;
+ * the primary outlives it and passes the error to the next worker.
+ */
+async function tellPrimary(overlay, err) {
+  const report = await overlay.describe(err)
+  if (!report || !process.connected) return
+  await new Promise(resolve => process.send({type: CRASH_MESSAGE, report}, resolve))
+}
+
 function logUncaughtException(err) {
   console.error(JSON.stringify({level: 'FATAL', message: 'Uncaught exception, shutting down', pid: process.pid, ...describeError(err)}))
 }
@@ -127,6 +141,19 @@ module.exports = {
           })
       } else {
         start()
+      }
+
+      if (Odac.Route.errorOverlay) {
+        let crash = null
+        cluster.on('message', (worker, msg) => {
+          if (msg?.type === CRASH_MESSAGE) crash = msg.report
+        })
+        cluster.on('listening', worker => {
+          if (!crash) return
+          const report = crash
+          crash = null
+          worker.send({type: CRASH_MESSAGE, report}, () => {})
+        })
       }
 
       cluster.on('exit', (worker, code) => {
@@ -264,6 +291,7 @@ module.exports = {
           Odac.Route.handleWebSocketUpgrade(req, socket, head, param)
         } catch (e) {
           console.error(JSON.stringify({level: 'ERROR', message: 'WebSocket upgrade failed', error: e.message}))
+          Odac.Route.errorOverlay?.announce(e)
           socket.destroy()
         }
       }
@@ -354,7 +382,7 @@ module.exports = {
        * to the primary and siblings may still serve it.
        */
       let isShuttingDown = false
-      const drain = exitCode => {
+      const drain = (exitCode, before = null) => {
         if (isShuttingDown) return
         isShuttingDown = true
         console.log(`\x1b[36m[Worker ${process.pid}]\x1b[0m Closing server...`)
@@ -368,6 +396,7 @@ module.exports = {
         const onClosed = async () => {
           if (--open > 0) return
           clearTimeout(graceTimer)
+          if (before) await before
           try {
             await Odac.Ipc.close()
           } catch {
@@ -397,6 +426,7 @@ module.exports = {
 
       process.on('message', msg => {
         if (msg === 'shutdown') drain(0)
+        else if (msg?.type === CRASH_MESSAGE) Odac.Route.errorOverlay?.crashed(msg.report)
       })
 
       /**
@@ -410,11 +440,16 @@ module.exports = {
        *    like a normal shutdown and exits 1; the primary forks a
        *    replacement. CRASH_DRAIN_TIMEOUT bounds a drain that hangs.
        */
-      process.on('unhandledRejection', logUnhandledRejection)
+      process.on('unhandledRejection', reason => {
+        logUnhandledRejection(reason)
+        Odac.Route.errorOverlay?.announce(reason)
+      })
       process.on('uncaughtException', err => {
         logUncaughtException(err)
+        const overlay = isShuttingDown ? null : Odac.Route.errorOverlay
+        const told = overlay ? tellPrimary(overlay, err) : null
         setTimeout(() => process.exit(1), CRASH_DRAIN_TIMEOUT).unref()
-        drain(1)
+        drain(1, told)
       })
     }
   }

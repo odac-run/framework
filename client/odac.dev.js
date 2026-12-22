@@ -79,7 +79,36 @@
   // What render() drew last. Drawing the same again would drop the keyboard focus and close the stack.
   let drawn = ''
 
-  const list = () => [...passing, ...standing.map(report => ({report, count: 1}))]
+  // A standing error may also be the reason this page failed; it is listed once.
+  const list = () => [
+    ...passing,
+    ...standing.filter(({id}) => !passing.some(({report}) => report.id === id)).map(report => ({report, count: 1}))
+  ]
+
+  // Errors outside a request can reach a tab twice: live, and again when its next page connects.
+  const SEEN = 'odac-dev-seen'
+  const received = new Set()
+  const remembered = () => {
+    try {
+      return JSON.parse(sessionStorage.getItem(SEEN)) ?? []
+    } catch {
+      return []
+    }
+  }
+  const isNew = once => {
+    if (!once) return true
+    if (received.has(once) || remembered().includes(once)) return false
+    received.add(once)
+    // Remembered late: a page being replaced right now did not really show it.
+    setTimeout(() => {
+      try {
+        sessionStorage.setItem(SEEN, JSON.stringify([...remembered(), once].slice(-20)))
+      } catch {
+        // Storage is blocked: a reload soon after may show the error again.
+      }
+    }, 3000)
+    return true
+  }
 
   const build = () => {
     const host = element('odac-error-overlay', {lang: 'en', dir: 'ltr'})
@@ -213,13 +242,18 @@
       update()
     }
     if (Array.isArray(message.errors)) {
+      const known = new Set(list().map(({report}) => report.id))
       standing = message.errors
+      // The file saved just now is what the developer is looking for, also when another error is open.
+      shown = standing.find(({id}) => !known.has(id))?.id ?? shown
       const ids = new Set(list().map(({report}) => report.id))
       // A fixed error that comes back later is shown again.
       for (const id of dismissed) if (!ids.has(id)) dismissed.delete(id)
       update()
     }
-    if (message.error && (!message.page || message.page === window.location.pathname + window.location.search)) add(message.error)
+    const isHere = !message.page || message.page === window.location.pathname + window.location.search
+    if (message.error && isHere && isNew(message.once)) add(message.error)
+    for (const {error, once} of message.held ?? []) if (isNew(once)) add(error)
   }
 
   // Pages with odac.js get the messages of its stream. Others, such as a bare error page, listen
