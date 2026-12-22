@@ -52,6 +52,9 @@ class Route {
   #configCache = {}
   #paramIndex = {}
   #paramIndexDirty = false
+  // Counts route file loads. Each route is stamped with the load that registered it, so a load
+  // can tell the routes it registered from older ones even when the file's mtime did not change.
+  #loadGeneration = 0
   auth = {
     page: (path, authFile, file) => this.authPage(path, authFile, file),
     post: (path, authFile, file, options) => this.authPost(path, authFile, file, options),
@@ -677,6 +680,7 @@ class Route {
     const previousMtime = routes2[name]
     routes2[name] = mtime
     const previousWs = this.#wsServer.unrouteSite(name)
+    const generation = ++this.#loadGeneration
 
     try {
       const routeModule = require(filePath)
@@ -718,7 +722,7 @@ class Route {
         const routeObj = site[type][url]
         if (!routeObj) continue
 
-        if (routes2[name] > routeObj.loaded) {
+        if (routeObj.loaded !== generation) {
           if (routeObj.type === 'controller' && routeObj.path) {
             try {
               delete require.cache[require.resolve(routeObj.path)]
@@ -1005,6 +1009,7 @@ class Route {
     // Captured now: the load task below awaits fs.stat, and buff names whichever route file
     // is loading by the time it resumes.
     const routeName = Odac.Route.buff
+    const generation = this.#loadGeneration
 
     if (Array.isArray(type)) {
       type = type.map(t => t.toLowerCase())
@@ -1056,7 +1061,7 @@ class Route {
 
     const task = async () => {
       if (this.routes[routeName][type][url]) {
-        this.routes[routeName][type][url].loaded = routes2[routeName]
+        this.routes[routeName][type][url].loaded = generation
         if (!isFunction) {
           try {
             const stat = await fsPromises.stat(path)
@@ -1086,7 +1091,7 @@ class Route {
         this.routes[routeName][type][url].type = 'function'
         this.routes[routeName][type][url].mtime = Date.now()
         this.routes[routeName][type][url].path = path
-        this.routes[routeName][type][url].loaded = routes2[routeName]
+        this.routes[routeName][type][url].loaded = generation
         applyOptions(this.routes[routeName][type][url])
       } else {
         try {
@@ -1096,7 +1101,7 @@ class Route {
           this.routes[routeName][type][url].type = 'controller'
           this.routes[routeName][type][url].mtime = stat.mtimeMs
           this.routes[routeName][type][url].path = path
-          this.routes[routeName][type][url].loaded = routes2[routeName]
+          this.routes[routeName][type][url].loaded = generation
           applyOptions(this.routes[routeName][type][url])
         } catch (err) {
           if (file && typeof file === 'string') {
