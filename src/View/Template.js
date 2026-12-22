@@ -40,7 +40,13 @@ const TOKEN = /[A-Za-z_$][\w$]*/g
 const MISSING = Symbol('missing')
 
 // A template threw while rendering, or could not be compiled or loaded. Already logged.
-class RenderError extends Error {}
+// `template` keeps what was thrown and where, for the development error overlay.
+class RenderError extends Error {
+  constructor(error, template) {
+    super(String(error))
+    Object.defineProperty(this, 'template', {value: {...template, error}})
+  }
+}
 
 function store() {
   if (!global.Odac) global.Odac = {}
@@ -78,7 +84,7 @@ function failure(e, {file, module, line, headerLine, chain = []}) {
     i = next
   }
   console.error(`${String(e).split('\n')[0]}\n  in line ${at}\n  of "${file}"${usedIn}`)
-  return new RenderError(String(e))
+  return new RenderError(e, {file, line: at, module: module ?? null, chain})
 }
 
 // A template changed or disappeared: its compiled modules are unloaded and removed, so editing

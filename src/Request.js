@@ -187,6 +187,7 @@ class OdacRequest {
         }
       } catch (e) {
         console.error(JSON.stringify({level: 'ERROR', message: `Error in custom error handler for ${code}`, error: e.message}))
+        await this.#odac.Route?.errorOverlay?.capture(this.#odac, e)
       }
     }
     if (this.res.writableEnded) return
@@ -518,6 +519,7 @@ class OdacRequest {
       return
     }
     if (this.res.finished) return
+    data = this.#withErrorOverlay(data)
     // Binary bodies go out as-is. Anything else that is an object is serialized exactly once:
     // detecting Buffers by a `type` field stringified and re-parsed every Buffer (a 2 MB file
     // blocked the loop for ~90 ms) and sent API objects with `type: 'Buffer'` unserialized.
@@ -544,6 +546,20 @@ class OdacRequest {
     // Do not destroy the socket here: it defeats keep-alive (Server.js sets
     // keepAliveTimeout=65000) and forces a fresh TCP handshake per request.
     // res.end() finishes the response; idle sockets are reaped by keepAliveTimeout.
+  }
+
+  // Under `odac dev` a page carries the error overlay (src/Dev). Everywhere else Route has none.
+  #withErrorOverlay(data) {
+    const overlay = this.#odac?.Route?.errorOverlay
+    if (!overlay || this.method === 'head' || this.res.headersSent) return data
+    const type = this.#headers[this.#headerName('Content-Type')]
+    const page = overlay.decorate(this, data, {status: this.#status, type})
+    if (page === data) return data
+    if (!type || !/^text\/html\b/i.test(type)) this.header('Content-Type', 'text/html; charset=utf-8')
+    // A length or validator the app computed describes the page without the overlay.
+    this.header('Content-Length', null)
+    this.header('ETag', null)
+    return page
   }
 
   // Remove temp files that were never moved to permanent storage. Runs after a

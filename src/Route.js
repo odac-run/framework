@@ -5,6 +5,7 @@ const path = require('path')
 const {pipeline} = require('stream')
 
 const Hook = require('./Hook.js')
+const canShowErrors = require('./Dev/gate.js')
 const AssetCache = require('./Route/AssetCache.js')
 const Cron = require('./Route/Cron.js')
 const DevReload = require('./Route/DevReload.js')
@@ -44,6 +45,7 @@ class Route {
   #cycle = null
   #queuedCycle = null
   #devReload = null
+  #errorOverlay = null
   #reloadTimer = null
   // Last failure of a class or middleware file, as {mtime, message}. The file is retried every
   // cycle, since the cause may be a module it requires rather than the file itself; this
@@ -73,6 +75,7 @@ class Route {
 
       if (!middleware) {
         console.error(`Middleware not found: ${mw}`)
+        await this.#errorOverlay?.capture(Odac, new Error(`Middleware "${mw}" not found (middleware/${mw}.js)`))
         await Odac.Request.abort(500)
         // Return false (not abort's undefined) so #executeController's guard
         // stops the chain and the controller never runs after the 500.
@@ -128,10 +131,11 @@ class Route {
       // itself OUTSIDE the try so a synchronous error inside the action is not
       // swallowed and does not trigger a second, static invocation.
       let instance = null
+      let constructorError = null
       try {
         instance = new ControllerModule(Odac)
-      } catch {
-        instance = null
+      } catch (e) {
+        constructorError = e
       }
 
       let {method, context} = instance ? resolve(instance) : {method: undefined, context: undefined}
@@ -141,6 +145,13 @@ class Route {
 
       if (typeof method === 'function') {
         return method.call(context, Odac)
+      }
+      if (this.#errorOverlay) {
+        // A plain object of handlers is not a constructor; that is no failure of its own.
+        const threw = constructorError && typeof ControllerModule === 'function' && !/is not a constructor/.test(constructorError.message)
+        if (threw) await this.#errorOverlay.capture(Odac, constructorError)
+        else
+          await this.#errorOverlay.capture(Odac, new Error(`The controller has no "${controller.action}" action`), {file: controller.path})
       }
       return Odac.Request.abort(500)
     }
@@ -772,7 +783,15 @@ class Route {
     // Hot reload only in debug mode: saved files reload at once through the watcher, and the
     // 5 s poll covers file systems where fs.watch reports nothing (some network/VM mounts).
     if (Odac.Config.debug) {
-      this.#devReload = new DevReload({root: __dir, reload: () => this.#init()})
+      if (canShowErrors(Odac.Config)) {
+        const ErrorOverlay = require('./Dev/ErrorOverlay.js')
+        this.#errorOverlay = new ErrorOverlay({
+          root: __dir,
+          send: message => this.#devReload?.broadcast(message),
+          version: () => this.devVersion
+        })
+      }
+      this.#devReload = new DevReload({root: __dir, reload: () => this.#init(), greet: () => this.#errorOverlay?.message() ?? null})
       this.#devReload.start()
       this.#reloadTimer = setInterval(() => this.#init(), 5000)
       this.#reloadTimer.unref?.()
@@ -799,6 +818,16 @@ class Route {
    */
   get devVersion() {
     return this.#devReload?.version ?? null
+  }
+
+  /**
+   * The browser error overlay, or null unless the app runs under `odac dev` (src/Dev/gate.js).
+   * Why: Request and View hand it their errors; null keeps every one of those paths inert in
+   * production.
+   * @returns {import('./Dev/ErrorOverlay.js')|null}
+   */
+  get errorOverlay() {
+    return this.#errorOverlay
   }
 
   #registerInternalRoutes() {
@@ -913,6 +942,7 @@ class Route {
   }
 
   async request(req, res) {
+    if (this.#errorOverlay?.serve(req, res)) return
     // Same generator as the WebSocket upgrade path; Odac.Request.id may be used to correlate logs.
     const id = nodeCrypto.randomUUID()
     let param
@@ -967,6 +997,7 @@ class Route {
       console.error(e)
       // param may be undefined if instance construction itself threw.
       if (param) {
+        await this.#errorOverlay?.capture(param, e)
         try {
           await param.Request.abort(500)
           if (!param.Request.res.writableEnded) param.Request.end()
@@ -976,6 +1007,7 @@ class Route {
         }
         return param.cleanup()
       }
+      if (await this.#errorOverlay?.answer(req, res, e)) return
       try {
         res.statusCode = 500
         res.end()

@@ -668,7 +668,8 @@ async function run() {
       console.error('❌ Error initializing project:', error.message)
     }
   } else if (command === 'dev') {
-    // ... existing dev logic ...
+    // One of the conditions of src/Dev/gate.js: only this command may show error details in the browser.
+    process.env.ODAC_DEV = '1'
     if (cluster.isPrimary) {
       const configs = getTailwindConfigs()
       const tails = []
@@ -794,6 +795,7 @@ async function run() {
     }
   } else if (command === 'start') {
     process.env.NODE_ENV = 'production'
+    delete process.env.ODAC_DEV
     require('../index.js')
   } else if (command === 'skills') {
     await manageSkills()

@@ -1429,7 +1429,9 @@ if (typeof window !== 'undefined') {
         } catch {
           return
         }
-        if (change && typeof change === 'object') this.#devApply(change)
+        if (!change || typeof change !== 'object') return
+        document.dispatchEvent(new CustomEvent('odac:dev', {detail: change}))
+        this.#devApply(change)
       }
     }
 

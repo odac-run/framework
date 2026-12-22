@@ -142,6 +142,24 @@ describe('DevReload', () => {
     dev.stop()
   })
 
+  it('greets a tab when it connects and broadcasts without numbering the message', () => {
+    let greeting = null
+    const dev = new DevReload({root: '/app', reload: jest.fn(), watch, greet: () => greeting})
+    const a = client()
+    dev.connect(a.Odac)
+    expect(a.sent).toEqual([])
+
+    greeting = {errors: [{id: '1'}]}
+    const b = client()
+    dev.connect(b.Odac)
+    expect(b.sent).toEqual([greeting])
+
+    dev.broadcast({error: {id: '2'}})
+    expect(a.sent).toEqual([{error: {id: '2'}}])
+    expect(dev.version).toBe(0)
+    dev.stop()
+  })
+
   it('reloads server code before telling the browser', async () => {
     const order = []
     const reload = jest.fn(async () => {

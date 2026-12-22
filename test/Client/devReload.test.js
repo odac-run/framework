@@ -169,6 +169,14 @@ describe('odac.js dev reload', () => {
       expect(win.location.reload).toHaveBeenCalledTimes(1)
     })
 
+    it('announces every message on the document', () => {
+      setup()
+      push({errors: []})
+      expect(win.CustomEvent).toHaveBeenCalledWith('odac:dev', {detail: {errors: []}})
+      expect(win.location.reload).not.toHaveBeenCalled()
+      expect(xhrs).toHaveLength(0)
+    })
+
     it('ignores messages that are not JSON objects', () => {
       setup()
       source.onmessage({data: 'not json'})

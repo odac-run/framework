@@ -116,12 +116,13 @@ class View {
       await this.#print()
     } catch (e) {
       if (!(e instanceof RenderError)) throw e
-      await this.#renderFailed()
+      await this.#renderFailed(e)
     }
   }
 
-  async #renderFailed() {
+  async #renderFailed(error) {
     const Request = this.#odac.Request
+    await this.#odac.Route?.errorOverlay?.capture(this.#odac, error)
     Request.header('X-ODAC-Cache', null)
     Request.header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
     // The error page itself failed to render: answer with the bare status.
@@ -430,6 +431,7 @@ class View {
       return {html, stacks: Component.stackItems(this.#state) ?? {}}
     } catch (e) {
       if (!(e instanceof RenderError)) throw e
+      await this.#odac.Route?.errorOverlay?.capture(this.#odac, e)
       return this.#odac.Request.abort(500)
     }
   }

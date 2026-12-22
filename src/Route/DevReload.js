@@ -40,6 +40,7 @@ class DevReload {
   #flushing = Promise.resolve()
   #version = 0
   #history = []
+  #greet
 
   /**
    * @param {object} options
@@ -47,12 +48,14 @@ class DevReload {
    * @param {() => Promise<void>} options.reload Reloads server-side code (the route loader cycle).
    * @param {typeof fs.watch} [options.watch] Watcher factory, injectable for tests.
    * @param {number} [options.debounce] Milliseconds a burst of changes is collected for.
+   * @param {() => (object|null)} [options.greet] Message a tab receives as soon as it connects.
    */
-  constructor({root, reload, watch = fs.watch, debounce = DEBOUNCE_MS}) {
+  constructor({root, reload, watch = fs.watch, debounce = DEBOUNCE_MS, greet = () => null}) {
     this.#root = root
     this.#reload = reload
     this.#watch = watch
     this.#debounce = debounce
+    this.#greet = greet
   }
 
   /**
@@ -147,6 +150,8 @@ class DevReload {
       this.#clients.add(client)
       const missed = since === null ? null : this.missed(since)
       if (missed) send(missed)
+      const greeting = this.#greet()
+      if (greeting) send(greeting)
       return () => this.#clients.delete(client)
     })
   }
@@ -184,6 +189,17 @@ class DevReload {
 
   static #empty() {
     return {reload: false, server: false, all: false, parts: new Set(), css: new Set()}
+  }
+
+  /**
+   * Sends a message to every open tab at once.
+   * Why: errors (src/Dev/ErrorOverlay.js) share this stream instead of opening a second one; a
+   * browser allows six HTTP/1.1 connections per host, over all of its tabs. It is not numbered
+   * or replayed: a tab that connects later is greeted with the errors that still stand.
+   * @param {object} message
+   */
+  broadcast(message) {
+    for (const client of this.#clients) client.send(message)
   }
 
   /** Number of connected browser tabs. */
