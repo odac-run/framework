@@ -23,11 +23,13 @@ ODAC provides a built-in, Zero-Config frontend asset pipeline powered by **esbui
     *   Watches all scripts in `view/js/` for instant sub-millisecond rebuilds.
     *   Source maps are always enabled to facilitate easy debugging.
     *   No minification or obfuscation is applied.
+    *   Compile errors and uncaught browser errors appear in the error overlay with the original `view/js` line. Do not add `window.onerror` handlers or error toasts for debugging.
     *   A rebuilt bundle reloads open tabs automatically (dev live reload); a rebuilt Tailwind stylesheet is swapped in place without a reload.
 *   **Production (`npm run build` / `odac build`)**:
     *   Enables full bundling, minification, and tree-shaking.
     *   Applies configured obfuscation levels.
     *   Exports clean production-ready assets to `public/assets/js/`.
+    *   Deletes the `.js.map` files `odac dev` left there (they contain the original source), unless `sourcemap` is on. Maps not built from `view/` are kept. Never deploy the output of `odac dev`: always run `odac build` first.
 
 ## Configuration (`odac.json`)
 

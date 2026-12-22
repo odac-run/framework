@@ -76,6 +76,14 @@ Create corresponding view templates in your `view/errors/` directory:
 
 If a view throws while it renders (for example `{{ user.name }}` when `user` is undefined), the error is logged with the view file and line, and the request is answered with `500` through your `error(500, ...)` page. Proxy caching set with `Odac.cache()` is removed from that response, so a broken page is never cached. If the 500 page fails to render as well, the response is an empty `500`.
 
+#### Errors During Development
+
+Under `odac dev` the browser also shows why a request failed: the message, the file and line, and the code around it. Your error page still renders underneath, and status codes and JSON responses stay the same. A `404` caused by a controller that is missing or does not load shows that reason too.
+
+If your `error(500, …)` controller returns JSON, that JSON is sent unchanged and a page load shows no overlay; look in the terminal instead.
+
+Visitors of an app started with `odac start` never see any of this, so your 500 page should not print error details either. See [Error Overlay in the Browser](../01-overview/03-development-server.md#error-overlay-in-the-browser).
+
 #### Default Error Handling
 
 If no custom error page is defined, Odac will fall back to its built-in error responses. It's recommended to at least define custom 404 and 500 error pages for a professional user experience.

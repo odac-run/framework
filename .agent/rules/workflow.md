@@ -40,5 +40,6 @@ trigger: always_on
 | `src/Var.js` | `backend/odac-var.md` |
 | `src/Server.js`, `src/Odac.js` | `backend/structure.md`, `backend/streaming.md` (timers) |
 | `client/odac.js` | `frontend/*.md` |
+| `src/Dev/*`, `client/odac.dev.js` | `backend/structure.md` |
 | `bin/`, `src/Cli/*` | `frontend/scripts.md`, `backend/migrations.md` |
 

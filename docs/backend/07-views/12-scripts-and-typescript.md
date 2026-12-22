@@ -10,10 +10,12 @@ The framework uses [esbuild](https://esbuild.github.io/) under the hood for blaz
     *   ODAC watches all `.ts`, `.js`, `.mts`, and `.mjs` files in `view/js/`.
     *   Changes trigger instant rebuilds (sub-millisecond).
     *   Source maps are enabled for easy debugging.
+    *   A script that does not compile, or that throws in the browser, is shown in the [error overlay](../01-overview/03-development-server.md#error-overlay-in-the-browser) with its original file and line.
 
 2.  **Production (`npm run build`)**:
     *   All entry points are bundled, minified, and tree-shaken.
     *   Output goes to `public/assets/js/{name}.js`.
+    *   Source maps left by `odac dev` are deleted from `public/assets/js/`, unless `sourcemap` is on.
 
 3.  **Serving (`npm start`)**:
     *   The compiled JS files are served from memory. No runtime overhead.
@@ -115,9 +117,11 @@ ODAC works with zero configuration, but you can customize the JS pipeline in `od
 |-------------|------------|-------------|
 | `target`    | `"es2020"` | JavaScript target version (`es2015`, `es2020`, `esnext`, etc.) |
 | `minify`    | `true`     | Enable minification in production builds |
-| `sourcemap` | `false`    | Generate source maps in production (always enabled in dev) |
+| `sourcemap` | `false`    | Generate source maps in production (always enabled in dev). They contain your original source code and are public. |
 | `bundle`    | `true`     | Bundle imported modules into a single file |
 | `obfuscate` | `false`    | Code obfuscation level (`false`, `true`/`"low"`, `"medium"`, `"high"`) |
+
+> **Before you deploy:** always run `odac build` after `odac dev`. Deploying the output of `odac dev` publishes unminified scripts and source maps with your original code.
 
 ## Obfuscation
 

@@ -24,6 +24,8 @@ Routes are defined in the `route/` directory. ODAC uses a two-phase routing stra
     -   Among parametric routes with the same segment count, the most specific wins whatever the declaration order: at the first segment where they differ, static beats prefixed beats bare (`/@{org}/settings` before `/{project}/settings`, `/{project}/settings` before `/{project}/{page}`). Exact routes always win first. WebSocket routes (`ws`, `authWs`) follow the same rules (prefixed segments and specificity order). A parameter never matches an empty segment.
 3.  **Middlewares**: Chain logic using `.use('name')`. Global middlewares reside in `middleware/`.
 4.  **Error Handling**: Use `Odac.Route.error(code, controller)` for custom 404/500 pages.
+    -   Never print the error's message, stack or path in them. `odac dev` shows the reason on top of the page by itself (see `backend/structure.md`); production must not.
+    -   A `404` on a declared route means its controller is missing or does not load. Under `odac dev` the page and terminal name the file; fix that, not the URL.
 5.  **Auth Guard**: `Odac.Route.auth` automatically checks authentication before running the route.
 6.  **Rate Limiting**: Built in. Never hand-roll a limiter with an in-memory `Map`; it is per worker and wrong under the cluster.
     -   Per route: `{rateLimit: {max, window = 60000, key}}` in the options of `get`/`post`/any verb (and `auth.get`/`auth.post`). Each route + verb has its own budget.

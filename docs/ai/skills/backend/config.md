@@ -36,10 +36,10 @@ const apiKey = Odac.env('API_KEY');
     "type": "mysql",
     "host": "${DB_HOST}",
     "password": "${DB_PASSWORD}"
-  },
-  "debug": true
+  }
 }
 ```
+Leave `debug` out: it is on by default and off under `odac start`. A committed `"debug": true` also applies in production (verbose logs, live reload stream, no production caching).
 
 ### 3. Multiple Databases
 ```json

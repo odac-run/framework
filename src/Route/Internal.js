@@ -650,6 +650,11 @@ class Internal {
     Odac.formUniqueFields = uniqueFields
   }
 
+  // The visitor gets a general message; under `odac dev` the reason goes to the error overlay.
+  static #showError(Odac, error) {
+    return Odac.Route?.errorOverlay?.capture(Odac, error)
+  }
+
   static async customForm(Odac) {
     const __ = Lang.translator(Odac)
     const token = await Odac.request('_odac_form_token')
@@ -768,6 +773,7 @@ class Internal {
 
         // Driver messages expose table/column names and submitted values; log them instead.
         console.error(JSON.stringify({level: 'ERROR', message: 'Form insert failed', table: Odac.formConfig.table, error: error.message}))
+        await this.#showError(Odac, error)
         return Odac.return({
           result: {success: false},
           errors: {_odac_form: __('The form could not be saved. Please try again.')}
@@ -877,6 +883,7 @@ class Internal {
             }
           } catch (e) {
             console.error(e)
+            await this.#showError(Odac, e)
             return Odac.return({
               result: {success: false},
               errors: {_odac_form: __('An error occurred while processing your request.')}
@@ -884,7 +891,9 @@ class Internal {
           }
         }
 
-        console.error(`Action ${Odac.formConfig.action} not found or invalid.`)
+        const missing = `Action ${Odac.formConfig.action} not found or invalid.`
+        console.error(missing)
+        await this.#showError(Odac, new Error(missing))
         return Odac.return({
           result: {success: false},
           errors: {_odac_form: __('An error occurred while processing your request.')}

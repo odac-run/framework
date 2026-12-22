@@ -193,13 +193,15 @@ The secret behind `Odac.Var().encrypt()` and the placeholders of [lazy component
 ```
 
 **Debug Mode:**
-Enable verbose logging for development. This helps in troubleshooting by inspecting detailed logs for system actions like sending emails (e.g., SMTP connection details, server responses). Default is `false`.
+Enable verbose logging for development. This helps in troubleshooting by inspecting detailed logs for system actions like sending emails (e.g., SMTP connection details, server responses). It is on by default, and off when `NODE_ENV` is `production`, which `odac start` sets. You normally do not set it.
 
 ```json
 {
-  "debug": true
+  "debug": false
 }
 ```
+
+> ⚠️ Do not commit `"debug": true`: it also applies under `odac start`, where it turns on verbose logs and the live reload stream and turns off production caching. Error details stay hidden from visitors even then; only [`odac dev`](../01-overview/03-development-server.md#error-overlay-in-the-browser) shows them.
 
 Early Hints is a performance optimization feature that works automatically without any configuration. The server sends preliminary HTTP headers to the browser before the final response, allowing browsers to start preloading critical resources (CSS, JavaScript, fonts) earlier. This is completely zero-config - it detects resources from your HTML automatically and sends hints on subsequent requests.
 
