@@ -510,6 +510,6 @@ Odac.form('#login-form', function(data) {
 
 ## Next Steps
 
-- Learn about [Validation](02-validation.md)
-- Explore [File Uploads](03-file-uploads.md)
+- Learn about [Validator Service](../../backend/09-validation/01-the-validator-service.md)
+- Explore [File Uploads](#file-uploads)
 - Check [API Requests](../04-api-requests/01-get-post.md)

@@ -612,4 +612,4 @@ The login form supports multiple authentication methods:
 
 - [Odac Register Forms](04-odac-register-forms.md) - Create registration forms
 - [Session Management](05-session-management.md) - Understanding sessions
-- [Authentication Overview](00-authentication-overview.md) - Auth system basics
+- [Authentication Basics](01-authentication-basics.md) - Auth system basics
