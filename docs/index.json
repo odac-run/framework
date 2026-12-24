@@ -221,6 +221,10 @@
           "title": "Styling & Tailwind CSS"
         },
         {
+          "file": "11-image-optimization.md",
+          "title": "Image Optimization"
+        },
+        {
           "file": "12-scripts-and-typescript.md",
           "title": "Scripts & TypeScript"
         },
@@ -249,6 +253,10 @@
         {
           "file": "04-migrations.md",
           "title": "Code-First Migrations"
+        },
+        {
+          "file": "07-clickhouse.md",
+          "title": "ClickHouse Support"
         }
       ]
     },
