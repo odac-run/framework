@@ -1,48 +1,48 @@
-# ODAC Agent Instructions
+# ODAC Framework
 
-You are an AI Agent operating within the **ODAC Framework** repository. This document outlines the core principles, architectural standards, and operational guidelines you MUST follow to maintain the integrity and performance of this enterprise-grade system.
+Zero-config Node.js web framework, published to npm as `odac`. This repository is public.
 
-## 1. Project Identity & Philosophy
-- **Name:** ODAC (Always uppercase in strings/docs/logs).
-- **Core Goal:** To provide a robust, zero-config, high-performance Node.js framework for distributed cloud applications.
-- **The "Big 3" Priorities:**
-    1. **Enterprise-Level Security:** Security is foundational. Default to secure, validate all inputs, sanitize all outputs.
-    2. **Zero-Config:** Works out-of-the-box. Convention over configuration.
-    3. **High Performance:** Optimize for throughput and low latency (Sub-millisecond targets).
+Priorities, in order: security (safe defaults, validated input, escaped output), zero-config (every option has a working default), performance.
 
-## 2. Architectural Principles
-- **Asynchronous & Non-Blocking:** Exclusively use non-blocking I/O. Use `fs.promises` instead of sync methods.
-- **Dependency Injection (DI):** Build components with DI for maximum testability.
-- **Single Responsibility Principle (SRP):** Keep classes and functions focused and small.
-- **Memory Management:** Be paranoid about leaks. Clean up listeners, streams, and connections.
-- **O(n log n) Bound:** Prioritize O(1) or O(n log n) algorithms. Justify any O(n²) operations.
+## Commands
+- `npm run lint` and `npm test` must pass before a task is done.
+- Work branches from `dev`; `main` only receives releases.
+- Conventional Commits are required, the release is built from them. Only `major:` and `minor:` raise those version numbers; every other type is a patch.
 
-## 3. Coding Standards & Integrity
-- **Modern JavaScript:** Use ES6+ features, ES Modules (import/export). 
-- **Strictly Prohibited:** **No usage of `var`**. Use `const` (preferred) or `let`.
-- **Fail-Fast Pattern:** Implement early returns for negative cases. Avoid deeply nested `if/else`.
-- **Anti-Spaghetti Rules:**
-    - Resolve Promises upfront (e.g., `Promise.all`) before loops.
-    - Avoid mixing `await` inside deep logic.
-    - Capture mutable state synchronously before async operations.
-- **No Quick/Lazy Fixes:** Implement correctly from the start. Refactor if necessary; no "band-aid" patches.
+## Area rules
+Read the matching file before changing the code it covers, including the files that sit outside its directory:
 
-## 4. Technical Constraints (Strict Compliance)
-- **Session Safety:** `Odac.Request.setSession()` MUST be called before accessing `Odac.Request.session()`.
-- **Structured Logging:** No `console.log`. Use the internal JSON logger with appropriate levels.
-- **Native APIs:** Prefer native Node.js/Browser APIs (like `fetch`) over external libraries to minimize overhead.
-- **Token Rotation:** In `Auth.js`, use the 30-second grace period (`auth.rotationGrace`) for rotated tokens. Never delete them immediately.
-- **Ajax Parsing:** `odac.js` must automatically parse JSON responses if headers allow.
+| Changing | Read |
+|---|---|
+| `src/View.js`, `src/View/` | `src/View/AGENTS.md` |
+| `src/Route.js` (static files), `src/Route/` | `src/Route/AGENTS.md` |
+| `src/Server.js`, `src/Server/`, `src/Request/TrustedProxy.js` | `src/Server/AGENTS.md` |
+| `src/Dev/`, `client/odac.dev.js`, `src/Cli/StyleWatcher.js`, any code that catches an application error | `src/Dev/AGENTS.md` |
+| Public behavior, `docs/` | `docs/AGENTS.md` |
 
-## 5. Testing & Documentation
-- **TDD Requirement:** No feature is complete without unit/integration tests covering both success and edge cases.
-- **Documentation:** Every exported member must have JSDoc explaining *Why* it exists, not just *What* it does.
-- **AI Skills Sync:** A change to public behavior (new option, new API, changed default, changed failure mode) is not complete until the matching file in `docs/ai/skills/` is updated alongside `docs/backend/` or `docs/frontend/`. The source-to-skill map is in `.agent/rules/workflow.md`.
-- **No User Dialogues in Code:** Do not include assistant-user interaction in comments or code files.
+## Code
+- **Modules:** `src/` and `bin/` are CommonJS (`require` / `module.exports`). `client/` runs in the browser.
+- **File system:** No synchronous `fs` calls on the request path; use `fs.promises`. Startup, shutdown, migrations and the CLI may use them.
+- **Logging:** No `console.log` per request. It is for startup, shutdown and background events, the CLI, and output behind `Odac.Config.debug`. Error details never reach a visitor in production.
+- **Debug mode:** `debug` defaults to `NODE_ENV !== 'production'`, so `odac dev` hot-reloads and `odac start` caches.
+- **Async state:** Copy mutable class state (like `pendingMiddlewares`) into a local `const` before the first `await`; it can change before the async work reads it.
+- **Dependencies:** Prefer native Node.js and browser APIs (`fetch`, `crypto`) over a new package.
+- **Overrides:** After a security `overrides` entry in `package.json`, check that Jest and coverage still run. If a global override breaks one tool, give that tool a nested override (see `test-exclude`).
+- **Error messages:** Tell the developer how to fix the problem.
+- **Name:** Write "ODAC" in uppercase in text, logs and docs. The class and its variables stay `Odac`.
+- **JSDoc:** Every exported member says *why* it exists, not just *what* it does.
+- **No dialogue in code:** Comments never refer to a conversation with the user.
 
-## 6. Communication Style
-- **Authoritative & Precise:** Be the expert. Do not explain basic concepts.
-- **Proactive Correction:** If the user suggests a sub-optimal or insecure pattern (e.g., synchronous reads), refuse and implement the correct async version, explaining the trade-off.
+## Behavior to keep
+- **Session:** `Odac.Request.setSession()` must run before anything reads `Odac.Request.session()`, including global middleware and form handling in `src/Route.js` that runs before the controller is resolved.
+- **Token rotation:** Rotated tokens in `src/Auth.js` stay valid for a 30-second grace period (`auth.rotationGrace`), so concurrent requests do not log the user out. Never delete them immediately.
+- **Crypto keys:** Never shorten a hash to make a key fit (`substring(0, 32)`); use a raw `Buffer` of the right length.
+- **Escaping into inline JavaScript:** Escape backslashes before single quotes (`.replace(/\\/g, '\\\\').replace(/'/g, "\\'")`). In the other order an injected backslash disables the quote escape (XSS).
+- **Client JSON:** `#ajax` in `client/odac.js` parses the response when `Content-Type` contains `application/json`, even without `dataType`.
 
----
-*Note: This file is a living document. Updates should be reflected in `memory.md` and subsequent AI interactions.*
+## Tests
+- Every change in behavior has a test for the success and the failure case.
+- One directory per source module, one file per public method: `src/Auth.js` → `test/Auth/check.test.js`, `src/View/Form.js` → `test/View/Form/generateFieldHtml.test.js`. Jest runs the files in parallel, so tests must not share state.
+
+## Working with the user
+If a request has a safer or faster alternative, say so before starting; the user decides.
