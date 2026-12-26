@@ -151,6 +151,13 @@ module.exports = {
 }
 ```
 
+**`Odac` in migration files:** the global is the same at startup and under `npx odac migrate` / `migrate:rollback`; never add a preload script or define `global.Odac` yourself (a hand-made global has no loaded config and encrypts with the wrong key).
+- Available: `Odac.DB.nanoid()`, `Odac.Var()` (app encryption key), `Odac.Config`, `Odac.Env`, `Odac.DB.<table>`, `Odac.Storage`, `Odac.Ipc`. Schema files may use `Odac.Config` and `Odac.Env` too.
+- Write through the `db` argument. `Odac.DB.<table>` runs on another connection, outside the migration's transaction.
+- Pass `id: Odac.DB.nanoid()` explicitly; automatic nanoid columns are not active for inserts in migration files.
+- Not available: `class/` modules as `Odac.<Name>` (use `require()`), routes, request helpers, `.buffer`, `.cache()`.
+- With the `redis` Ipc driver, `migrate` and `migrate:rollback` need Redis and exit with 1 before touching the database when it is unreachable. `migrate:status` and `migrate:snapshot` open neither Storage nor Ipc.
+
 ### 4. CLI Operations
 ```bash
 npx odac migrate

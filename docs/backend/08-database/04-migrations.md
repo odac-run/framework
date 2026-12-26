@@ -232,6 +232,40 @@ module.exports = {
 
 Migration files run **once** and are tracked in the `_odac_migrations` table. Each file runs in a transaction together with its tracking row, so a failing `up()` leaves nothing recorded (on databases with transactional DDL such as PostgreSQL and SQLite, its schema changes are rolled back too). The `db` passed to `up`/`down` is that transaction. For statements that cannot run inside a transaction (e.g. `CREATE INDEX CONCURRENTLY`), export `transaction: false`.
 
+### Using `Odac` in migration files
+
+The global `Odac` is available in migration and schema files, both during the automatic migration at startup and under `npx odac migrate` and `npx odac migrate:rollback`. No preload script is needed.
+
+```javascript
+// migration/20260301_001_backfill_slugs.js
+module.exports = {
+  async up(db) {
+    const posts = await db('posts').whereNull('slug').select('id', 'title')
+    for (const post of posts) {
+      const slug = Odac.Var(post.title).slug()
+      await db('posts').where('id', post.id).update({slug})
+      await db('post_slugs').insert({id: Odac.DB.nanoid(), post: post.id, slug})
+    }
+  }
+}
+```
+
+| Available | Notes |
+|---|---|
+| `Odac.DB.nanoid()`, `Odac.Var()` | `Odac.Var().encrypt()` uses the `encrypt.key` of your app |
+| `Odac.Config`, `Odac.Env` | `.env` and `odac.json` are loaded |
+| `Odac.DB.<table>`, `Odac.DB.<connection>` | Runs outside the migration's transaction, see below |
+| `Odac.Storage`, `Odac.Ipc` | Open while migration files run, not under `migrate:status` and `migrate:snapshot` |
+
+Keep these limits in mind:
+
+- **Write through `db`.** `Odac.DB.<table>` uses another connection: it does not see the uncommitted changes of the migration, and what it writes stays if the migration fails.
+- **Set `nanoid` columns yourself** with `Odac.DB.nanoid()`. Automatic IDs are not active for inserts in migration files.
+- **Your own classes are not loaded.** `Odac.<YourClass>` from `class/`, routes and request helpers do not exist yet; `require()` the file if you need its code.
+- **Do not use `.buffer` or `.cache()`.** The write buffer and the read cache start after the migrations.
+
+With `"ipc": {"driver": "redis"}`, `migrate` and `migrate:rollback` need a reachable Redis, as startup does. They stop with exit code 1 before touching the database when it is not. With the default `memory` driver the command is a process of its own, so it cannot clear the read cache of a server that is already running.
+
 ---
 
 ## Multiple Databases
