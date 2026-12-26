@@ -693,6 +693,8 @@ class Ipc extends EventEmitter {
       this.redis = Redis.createClient(Odac.Config.database?.redis?.[this.config.redis || 'default'] || {})
       await this.redis.connect()
     } catch (e) {
+      // quit() on a client that never connected does not settle, so close() must not see it.
+      this.redis = null
       if (e.code === 'MODULE_NOT_FOUND') {
         throw new Error('IPC Redis driver requires the "redis" package. Run: npm install redis')
       }

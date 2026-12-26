@@ -5,7 +5,6 @@ const path = require('node:path')
 const readline = require('node:readline')
 const {execSync, spawnSync} = require('node:child_process')
 const cluster = require('node:cluster')
-const Env = require('../src/Env')
 const {buildConnections} = require('../src/Database/ConnectionFactory')
 const {copyTemplate} = require('../src/Cli/Scaffold')
 const BuildFailures = require('../src/Cli/BuildFailures')
@@ -438,9 +437,16 @@ async function manageSkills(targetDir = process.cwd()) {
   }
 }
 
+// Commands that run the up()/down() of migration files.
+const MIGRATION_FILE_COMMANDS = new Set(['migrate', 'migrate:rollback'])
+
 /**
- * Bootstraps the database and migration engine, then executes the requested migration command.
- * Why: Migration commands need DB connections but not the full server stack.
+ * Prepares the application environment and the migration engine, then executes the requested
+ * migration command. Exits with 1 when it fails.
+ * Why: Migration files use the same `Odac` as during the automatic migration at startup, but
+ * routes, workers and the HTTP server are not needed. Database.init() is not used either: it
+ * migrates by itself and starts the write buffer, which would replay the writes a running
+ * server has checkpointed.
  * @param {string} cmd - The migration subcommand
  * @param {string[]} cliArgs - CLI arguments (e.g. --db=analytics)
  */
@@ -448,60 +454,57 @@ async function runMigration(cmd, cliArgs) {
   const projectDir = process.cwd()
   const configPath = path.join(projectDir, 'odac.json')
 
-  // Load .env with the same parser as the server (quotes, multi-line values, export).
-  await Env.init(projectDir)
-
-  // Load config
+  // Config.init() only logs an unreadable file and continues with the defaults, which is not
+  // enough to migrate on.
   if (!fs.existsSync(configPath)) {
     console.error('❌ No odac.json found in current directory.')
     process.exit(1)
   }
-
   let config
   try {
-    let raw = fs.readFileSync(configPath, 'utf8')
-    config = JSON.parse(raw)
-    // Interpolate env vars safely by traversing parsed object values.
-    const interpolateConfig = input => {
-      if (typeof input === 'string') {
-        return input.replace(/\$\{([^{}]+)\}/g, (_, key) => process.env[key] || '')
-      }
-
-      if (Array.isArray(input)) {
-        return input.map(item => interpolateConfig(item))
-      }
-
-      if (input && typeof input === 'object') {
-        const output = {}
-        for (const key of Object.keys(input)) {
-          output[key] = interpolateConfig(input[key])
-        }
-        return output
-      }
-
-      return input
-    }
-
-    config = interpolateConfig(config)
+    config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
   } catch (err) {
     console.error('❌ Failed to parse odac.json:', err.message)
     process.exit(1)
   }
-
-  const dbConfig = config.database
-  if (!dbConfig) {
+  if (!config?.database) {
     console.error('❌ No database configuration found in odac.json.')
     process.exit(1)
   }
 
-  const connections = buildConnections(dbConfig)
+  global.__dir = projectDir
+  let failed = false
+  try {
+    await require('../src/Odac').prepare({services: MIGRATION_FILE_COMMANDS.has(cmd)})
+    await executeMigration(cmd, cliArgs, projectDir)
+  } catch (err) {
+    failed = true
+    // Set before the cleanup: if a close never settles, Node exits with this code.
+    process.exitCode = 1
+    console.error('❌ Migration error:', err.message)
+    if (err.cause) console.error('   Cause:', err.cause.message || err.cause)
+  } finally {
+    await releaseMigration()
+  }
+  // A failed migration may have left timers or sockets of its own behind.
+  if (failed) process.exit(1)
+}
+
+/**
+ * Connects to the databases and runs one migration command on them.
+ * @param {string} cmd - The migration subcommand
+ * @param {string[]} cliArgs - CLI arguments
+ * @param {string} projectDir - Absolute path to the project root
+ */
+async function executeMigration(cmd, cliArgs, projectDir) {
+  const connections = buildConnections(Odac.Config.database)
+  Odac.Database.connections = connections
 
   for (const key of Object.keys(connections)) {
     try {
       await connections[key].raw('SELECT 1')
     } catch (e) {
-      console.error(`❌ Failed to connect to '${key}' database:`, e.message)
-      process.exit(1)
+      throw new Error(`Failed to connect to '${key}' database: ${e.message}`, {cause: e})
     }
   }
 
@@ -509,45 +512,49 @@ async function runMigration(cmd, cliArgs) {
   const dbFlag = cliArgs.find(a => a.startsWith('--db='))
   const options = dbFlag ? {db: dbFlag.split('=')[1]} : {}
   // Destructive schema changes (dropping/narrowing columns) are skipped in production unless
-  // explicitly allowed by flag or config.
+  // allowed by this flag or by `migration.allowDestructive` in odac.json.
   if (cliArgs.includes('--allow-destructive')) options.allowDestructive = true
-  else if (typeof config.migration?.allowDestructive === 'boolean') options.allowDestructive = config.migration.allowDestructive
 
-  // Initialize migration engine
   const Migration = require('../src/Database/Migration')
   Migration.init(projectDir, connections)
 
-  try {
-    if (cmd === 'migrate') {
-      console.log('🔄 Running migrations...\n')
-      const summary = await Migration.migrate(options)
-      printMigrationSummary(summary)
-    } else if (cmd === 'migrate:status') {
-      console.log('📋 Migration Status (dry-run):\n')
-      const summary = await Migration.status(options)
-      printMigrationSummary(summary)
-    } else if (cmd === 'migrate:rollback') {
-      console.log('⏪ Rolling back last batch...\n')
-      const summary = await Migration.rollback(options)
-      printMigrationSummary(summary)
-    } else if (cmd === 'migrate:snapshot') {
-      console.log('📸 Generating schema files from database...\n')
-      const result = await Migration.snapshot(options)
-      for (const [key, files] of Object.entries(result)) {
-        console.log(`  \x1b[36m${key}\x1b[0m: ${files.length} schema file(s) generated`)
-        for (const f of files) {
-          console.log(`    → ${path.relative(projectDir, f)}`)
-        }
+  if (cmd === 'migrate') {
+    console.log('🔄 Running migrations...\n')
+    printMigrationSummary(await Migration.migrate(options))
+  } else if (cmd === 'migrate:status') {
+    console.log('📋 Migration Status (dry-run):\n')
+    printMigrationSummary(await Migration.status(options))
+  } else if (cmd === 'migrate:rollback') {
+    console.log('⏪ Rolling back last batch...\n')
+    printMigrationSummary(await Migration.rollback(options))
+  } else if (cmd === 'migrate:snapshot') {
+    console.log('📸 Generating schema files from database...\n')
+    const result = await Migration.snapshot(options)
+    for (const [key, files] of Object.entries(result)) {
+      console.log(`  \x1b[36m${key}\x1b[0m: ${files.length} schema file(s) generated`)
+      for (const f of files) {
+        console.log(`    → ${path.relative(projectDir, f)}`)
       }
-      console.log('\n✅ Snapshot complete.')
     }
-  } catch (err) {
-    console.error('❌ Migration error:', err.message)
-    if (err.cause) console.error('   Cause:', err.cause.message || err.cause)
-    process.exit(1)
-  } finally {
-    for (const conn of Object.values(connections)) {
-      await conn.destroy()
+    console.log('\n✅ Snapshot complete.')
+  }
+}
+
+/**
+ * Closes what a migration command opened, each on its own so that one failure does not keep
+ * the others open.
+ */
+async function releaseMigration() {
+  const {Database, Ipc, Storage} = global.Odac ?? {}
+  const closing = Object.values(Database?.connections ?? {}).map(connection => () => connection.destroy())
+  if (Ipc?.initialized) closing.push(() => Ipc.close())
+  if (Storage?.isReady()) closing.push(() => Storage.close())
+
+  for (const close of closing) {
+    try {
+      await close()
+    } catch (err) {
+      console.error('⚠️  Failed to close a resource:', err.message)
     }
   }
 }

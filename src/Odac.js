@@ -1,8 +1,16 @@
 module.exports = {
-  init: async function () {
+  /**
+   * Sets up the global `Odac` that application code finds before the database is migrated.
+   * Why: migration files run both at startup and under `odac migrate`. Sharing this step keeps
+   * the helpers, the configuration and the encryption key identical in both.
+   * @param {object} [options]
+   * @param {boolean} [options.services=true] Open Storage and Ipc. Commands that run no
+   *   application code turn it off, so they create no files and need no Redis.
+   */
+  prepare: async function ({services = true} = {}) {
     global.Odac = this.instance()
     global.Odac.Storage = require('./Storage.js')
-    global.Odac.Storage.init()
+    if (services) global.Odac.Storage.init()
 
     await global.Odac.Env.init()
     await global.Odac.Config.init()
@@ -11,7 +19,11 @@ module.exports = {
     await require('./Lang.js').store.init(global.Odac.Config)
 
     global.Odac.Ipc = require('./Ipc.js')
-    await global.Odac.Ipc.init()
+    if (services) await global.Odac.Ipc.init()
+  },
+
+  init: async function () {
+    await this.prepare()
 
     await global.Odac.Database.init()
 
